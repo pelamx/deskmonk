@@ -13,6 +13,8 @@
 //! POST /plx, GET /plx?ref=                     paying in USDC on Solana instead of Paddle (plx.ts)
 //! POST /api/hub/entitlement                    hub.pelamx.com's signed call for Pelamx All Access: this Hub customer's key is
 //!                                              Pro until the given time (pelamx-hub/HUB-INTEGRATION.md)
+//! POST /api/hub/licences {email}               the Hub's signed question: which licences were bought here with this
+//!                                              (verified) address, so its Pelamx ID can show them. Never the keys.
 
 export interface LicenseEnv extends MailEnv {
   DB: D1Database;
@@ -63,6 +65,7 @@ export async function handleLicense(req: Request, env: LicenseEnv, path: string)
   }
   if (req.method === "POST" && path === "/api/plx-balance/callback") return dayPassCallback(req, env);
   if (req.method === "POST" && path === "/api/hub/entitlement") return hubEntitlement(req, env);
+  if (req.method === "POST" && path === "/api/hub/licences") return hubLicences(req, env);
   if (req.method === "GET" && path.startsWith("/api/order/")) return order(env, path.slice("/api/order/".length));
   if (req.method === "POST" && path === "/plx") return createInvoice(req, env, KEY, INSTALL_ID);
   if (read && path === "/plx") return invoicePage(req, env, pickLang(req));
@@ -364,6 +367,38 @@ async function hubEntitlement(req: Request, env: LicenseEnv): Promise<Response> 
     .run();
   const row = await env.DB.prepare("SELECT license_key, period_end FROM subscriptions WHERE id = ?1").bind(id).first<{ license_key: string; period_end: number }>();
   return row === null ? json({ error: "not_issued" }, 500) : json({ licence_key: row.license_key, expires_at: row.period_end });
+}
+
+/** The licences bought on deskMonk's own checkouts with an email address, for the Hub to show in that Pelamx ID.
+ *  The Hub asks only for addresses its customer has verified. Licences the Hub itself sold are left out. */
+async function hubLicences(req: Request, env: LicenseEnv): Promise<Response> {
+  const raw = await req.text();
+  if (!env.HUB_SECRET || raw.length > 1024 || !(await hubSignatureOk(req.headers.get("x-hub-signature") ?? "", raw, env.HUB_SECRET, Math.floor(Date.now() / 1000)))) {
+    return json({ error: "bad_signature" }, 401);
+  }
+  let email = "";
+  try {
+    email = String(JSON.parse(raw)?.email ?? "").trim().toLowerCase();
+  } catch {}
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: "bad_request" }, 400);
+  type Row = { id: string; customer_id: string; plan: string | null; status: string; period_end: number; created_at: number | null; devices: number };
+  const rows = (await env.DB.prepare(
+    `SELECT s.id, s.customer_id, s.plan, s.status, s.period_end, s.created_at,
+            (SELECT COUNT(*) FROM activations a WHERE a.license_key = s.license_key) AS devices
+       FROM subscriptions s WHERE lower(s.email) = ?1 AND s.customer_id != 'hub' ORDER BY s.created_at DESC LIMIT 50`,
+  ).bind(email).all<Row>()).results;
+  return json({
+    licences: rows.map((r) => ({
+      id: r.id,
+      // ctm_…: a Paddle customer; plx: USDC on Solana; pelamx: a pelamx.com PLX balance; manual: issued by hand.
+      paid_with: r.customer_id.startsWith("ctm_") ? "paddle" : r.customer_id === "plx" ? "usdc" : r.customer_id,
+      cycle: r.plan ?? "monthly",
+      status: r.status === "canceled" ? "cancelled" : r.status,
+      expires_at: r.period_end,
+      created_at: r.created_at,
+      devices: r.devices,
+    })),
+  });
 }
 
 /** `x-hub-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "t.body")>`, at most 300 s from now. */

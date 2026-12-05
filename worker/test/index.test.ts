@@ -508,6 +508,32 @@ test("Pelamx All Access from hub.pelamx.com: one key per Hub customer, its end s
   expect(((await (await call(b4, await sign(b4)))!.json()) as any).licence_key).not.toBe(first.licence_key);
 });
 
+test("the Hub can list what was bought here with a verified address, never the keys and never its own sales", async () => {
+  const env = { DB: memoryDb(), HUB_SECRET: "hub-s3cret" } as any;
+  const now = Math.floor(Date.now() / 1000);
+  const sign = async (b: string, secret = "hub-s3cret") => {
+    const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return `t=${now},v1=${[...new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${now}.${b}`)))].map((x) => x.toString(16).padStart(2, "0")).join("")}`;
+  };
+  const add = (id: string, customer: string, plan: string, status: string, end: number, email: string) =>
+    env.DB.prepare(`INSERT INTO subscriptions(id, customer_id, status, period_end, license_key, event_at, plan, created_at, email) VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?7, ?8)`)
+      .bind(id, customer, status, end, newKey(), plan, now, email).run();
+  await add("sub_1", "ctm_1", "monthly", "active", now + 86400, "Ali@Example.com");
+  await add("plx_1", "plx", "yearly", "canceled", now - 86400, "ali@example.com");
+  await add("hub_x", "hub", "hub", "active", now + 86400, "ali@example.com");
+  await add("sub_2", "ctm_2", "monthly", "active", now + 86400, "someone@else.com");
+  const list = async (b: string, sig?: string) =>
+    handleLicense(new Request("https://deskmonk.app/api/hub/licences", { method: "POST", body: b, headers: { "x-hub-signature": sig ?? (await sign(b)) } }), env, "/api/hub/licences");
+  const b = JSON.stringify({ email: "ALI@example.com" });
+  expect((await list(b, await sign(b, "wrong")))!.status).toBe(401);
+  const got: any = await (await list(b))!.json();
+  expect(got.licences.map((l: any) => [l.id, l.paid_with, l.cycle, l.status]).sort()).toEqual([
+    ["plx_1", "usdc", "yearly", "cancelled"],
+    ["sub_1", "paddle", "monthly", "active"],
+  ]);
+  expect(JSON.stringify(got)).not.toMatch(/DM-/);
+});
+
 test("refund: the last completed payment in full, then cancel at once", async () => {
   const calls: { method: string; url: string; body: any }[] = [];
   const real = globalThis.fetch;
