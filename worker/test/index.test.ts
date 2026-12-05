@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { compareVersions, esc, handleAdmin, hardwareHtml, humanSize, mobileCard, mobileLive, worldMap } from "../src/admin";
 import worker, { insert, isWeeklySlot, parseEvent } from "../src/index";
-import { handleLicense, inCidr, mayActivate, plxSignatureOk, refundLast, newKey, periodEnd, planOf, verifySignature } from "../src/license";
+import { handleLicense, hubSignatureOk, inCidr, mayActivate, plxSignatureOk, refundLast, newKey, periodEnd, planOf, verifySignature } from "../src/license";
 import { handleMail, keyMail, weekNumbers, weeklyText } from "../src/mail";
 import { buyPage, js, pickLang } from "../src/pages";
 import { LANGS, USD, money, word } from "../src/i18n";
@@ -465,6 +465,47 @@ test("pelamx Pro paid with PLX: one key per account, renewals extend it, retries
   expect(v).toEqual({ key: first.licence_key, pro_until: renew.expires_at });
   // Another account gets its own key.
   expect((await pay("3".repeat(32), "pro_monthly", "c@d.co")).licence_key).not.toBe(first.licence_key);
+});
+
+test("Pelamx All Access from hub.pelamx.com: one key per Hub customer, its end set exactly as the Hub says", async () => {
+  const env = { DB: memoryDb(), HUB_SECRET: "hub-s3cret" } as any;
+  const now = Math.floor(Date.now() / 1000);
+  const sign = async (b: string, t = now, secret = "hub-s3cret") => {
+    const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const mac = [...new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(`${t}.${b}`)))].map((x) => x.toString(16).padStart(2, "0")).join("");
+    return `t=${t},v1=${mac}`;
+  };
+  const user = "a0ef0389-1111-4222-8333-944445555666";
+  const body = (until: number, u = user) => JSON.stringify({ hub_user: u, email: "Ali@Example.com", product: "deskmonk", entitlements: ["pro"], until, ref: "sub-1" });
+  const call = async (b: string, sig: string) =>
+    handleLicense(new Request("https://deskmonk.app/api/hub/entitlement", { method: "POST", body: b, headers: { "x-hub-signature": sig } }), env, "/api/hub/entitlement");
+  const validate = async (key: string) =>
+    (await (await handleLicense(new Request("https://deskmonk.app/api/license/validate", { method: "POST", body: JSON.stringify({ key, install_id: "pc1" }) }), env, "/api/license/validate"))!.json()) as any;
+
+  const b1 = body(now + 32 * 86400);
+  expect(await hubSignatureOk(await sign(b1), b1, "hub-s3cret", now)).toBe(true);
+  expect((await call(b1, await sign(b1, now, "wrong")))!.status).toBe(401);
+  expect((await call(b1, await sign(b1, now - 301)))!.status).toBe(401); // a replay
+  expect((await call(b1, ""))!.status).toBe(401);
+  const noPro = JSON.stringify({ hub_user: user, entitlements: ["day"], until: now });
+  expect((await call(noPro, await sign(noPro)))!.status).toBe(400);
+  expect((await handleLicense(new Request("https://deskmonk.app/api/hub/entitlement", { method: "POST", body: b1, headers: { "x-hub-signature": await sign(b1) } }), { DB: env.DB } as any, "/api/hub/entitlement"))!.status).toBe(401); // no secret set
+
+  const first: any = await (await call(b1, await sign(b1)))!.json();
+  expect(first.licence_key).toMatch(/^DM(-[A-HJ-NP-Z2-9]{4}){3}$/);
+  expect(first.expires_at).toBe(now + 32 * 86400);
+  expect(await validate(first.licence_key)).toEqual({ key: first.licence_key, pro_until: now + 32 * 86400 });
+  // A repeat changes nothing; a renewal moves the end of the same key.
+  expect(await (await call(b1, await sign(b1)))!.json()).toEqual(first);
+  const b2 = body(now + 400 * 86400);
+  expect(await (await call(b2, await sign(b2)))!.json()).toEqual({ licence_key: first.licence_key, expires_at: now + 400 * 86400 });
+  // A refund ends it now: the app goes back to free.
+  const b3 = body(now);
+  await call(b3, await sign(b3));
+  expect((await validate(first.licence_key)).pro_until).toBe(now);
+  // Another Hub customer gets their own key.
+  const b4 = body(now + 86400, "b0ef0389-1111-4222-8333-944445555666");
+  expect(((await (await call(b4, await sign(b4)))!.json()) as any).licence_key).not.toBe(first.licence_key);
 });
 
 test("refund: the last completed payment in full, then cancel at once", async () => {

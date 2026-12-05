@@ -11,6 +11,8 @@
 //! POST /api/plx-balance/callback               pelamx's signed call: a day key (App Lock + Vault, cleaning stays limited),
 //!                                              or Pro paid with PLX (pro_monthly / pro_yearly, one key per account)
 //! POST /plx, GET /plx?ref=                     paying in USDC on Solana instead of Paddle (plx.ts)
+//! POST /api/hub/entitlement                    hub.pelamx.com's signed call for Pelamx All Access: this Hub customer's key is
+//!                                              Pro until the given time (pelamx-hub/HUB-INTEGRATION.md)
 
 export interface LicenseEnv extends MailEnv {
   DB: D1Database;
@@ -25,6 +27,8 @@ export interface LicenseEnv extends MailEnv {
   /** plx (plx.ts): the Solana wallet USDC payments go to; unset = no plx option. PLX_RPC: a Solana RPC URL (secret). */
   PLX_WALLET?: string;
   PLX_RPC?: string;
+  /** Shared HMAC secret with hub.pelamx.com (its FULFIL_SECRET_DESKMONK); unset = the Hub can't grant Pro. */
+  HUB_SECRET?: string;
 }
 
 import { keyMail, sendMail, type MailEnv } from "./mail";
@@ -58,6 +62,7 @@ export async function handleLicense(req: Request, env: LicenseEnv, path: string)
     return json({ ref: new URL(url).searchParams.get("order"), url });
   }
   if (req.method === "POST" && path === "/api/plx-balance/callback") return dayPassCallback(req, env);
+  if (req.method === "POST" && path === "/api/hub/entitlement") return hubEntitlement(req, env);
   if (req.method === "GET" && path.startsWith("/api/order/")) return order(env, path.slice("/api/order/".length));
   if (req.method === "POST" && path === "/plx") return createInvoice(req, env, KEY, INSTALL_ID);
   if (read && path === "/plx") return invoicePage(req, env, pickLang(req));
@@ -327,6 +332,45 @@ async function pelamxPro(env: LicenseEnv, p: any, paid: { plan: "monthly" | "yea
     .bind(`pelamx_${p.order}`, end, key, String(p.charge_ref ?? "").slice(0, 200), new Date(at * 1000).toISOString(), paid.plan, at, user, p.order)
     .run();
   return json({ licence_key: key, expires_at: end });
+}
+
+/** Pelamx All Access, sold and billed on hub.pelamx.com. One key per Hub customer, whose end is set to exactly `until`:
+ *  later on a renewal, earlier on a cancellation or refund. Absolute, so the Hub may repeat a call safely. */
+async function hubEntitlement(req: Request, env: LicenseEnv): Promise<Response> {
+  const raw = await req.text();
+  const at = Math.floor(Date.now() / 1000);
+  if (!env.HUB_SECRET || raw.length > 2048 || !(await hubSignatureOk(req.headers.get("x-hub-signature") ?? "", raw, env.HUB_SECRET, at))) {
+    return json({ error: "bad_signature" }, 401);
+  }
+  let p: any;
+  try {
+    p = JSON.parse(raw);
+  } catch {
+    return json({ error: "bad_request" }, 400);
+  }
+  const user = typeof p?.hub_user === "string" && /^[0-9a-f-]{36}$/.test(p.hub_user) ? p.hub_user : null;
+  if (!user || !Number.isSafeInteger(p?.until) || p.until < 0 || !Array.isArray(p?.entitlements) || !p.entitlements.includes("pro")) {
+    return json({ error: "bad_request" }, 400);
+  }
+  const id = `hub_${user}`;
+  await env.DB.prepare(
+    `INSERT INTO subscriptions(id, customer_id, status, period_end, license_key, install_id, txn, event_at, plan, created_at, email, ref)
+     VALUES (?1, 'hub', ?2, ?3, ?4, NULL, NULL, ?5, 'hub', ?6, ?7, ?8)
+     ON CONFLICT(id) DO UPDATE SET status = excluded.status, period_end = excluded.period_end, event_at = excluded.event_at,
+       email = COALESCE(excluded.email, subscriptions.email), ref = excluded.ref`,
+  )
+    .bind(id, p.until > at ? "active" : "canceled", p.until, newKey(), new Date(at * 1000).toISOString(), at,
+      typeof p.email === "string" ? p.email.slice(0, 254).toLowerCase() : null, typeof p.ref === "string" ? p.ref.slice(0, 100) : null)
+    .run();
+  const row = await env.DB.prepare("SELECT license_key, period_end FROM subscriptions WHERE id = ?1").bind(id).first<{ license_key: string; period_end: number }>();
+  return row === null ? json({ error: "not_issued" }, 500) : json({ licence_key: row.license_key, expires_at: row.period_end });
+}
+
+/** `x-hub-signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "t.body")>`, at most 300 s from now. */
+export async function hubSignatureOk(header: string, body: string, secret: string, now: number): Promise<boolean> {
+  const parts = Object.fromEntries(header.split(",").map((p) => p.trim().split("=")));
+  if (!/^\d+$/.test(parts.t ?? "") || Math.abs(now - Number(parts.t)) > SIGNATURE_TOLERANCE) return false;
+  return plxSignatureOk(`${parts.t}.${body}`, parts.v1 ?? "", secret);
 }
 
 /** pelamx signs the raw body: hex HMAC-SHA256 with the shared secret, in `x-plx-signature`. */
