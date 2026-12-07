@@ -271,6 +271,14 @@ fn main() -> eframe::Result {
 struct Window<'a>(Option<App>, &'a std::cell::RefCell<Option<App>>);
 
 impl eframe::App for Window<'_> {
+    // Trackpad two-finger scrolling comes in points, which egui passes through 1:1 and feels sluggish.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        for e in &mut raw_input.events {
+            if let egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, .. } = e {
+                *delta *= 2.5;
+            }
+        }
+    }
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.0.as_mut().expect("held until drop").logic(ctx, frame);
     }
