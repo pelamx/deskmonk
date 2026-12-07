@@ -102,7 +102,7 @@
  "price.p5": "Jedna licence pro <b>až 3 počítače</b>",
  "price.p6": "Zrušíte kdykoli · vrácení peněz do 14 dnů",
  "price.buy": "Získat Pro",
- "price.note": "Ceny v USD; Paddle vám před platbou ukáže částku ve vaší měně a případnou daň.",
+ "price.note": "Ceny v USD bez DPH; Paddle vám před platbou ukáže částku ve vaší měně a případnou daň.",
  "bundle.1": "Pro v <b>bubbleTranslate i deskMonk</b> jednou platbou",
  "bundle.2": "Platí se v PLX, tokenu pelamx na Solaně",
  "bundle.3": "Potřebujete peněženku Solana, například Phantom; samo se neobnovuje",

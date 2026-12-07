@@ -102,7 +102,7 @@
  "price.p5": "Yksi lisenssi <b>enintään 3 tietokoneelle</b>",
  "price.p6": "Peru milloin tahansa · 14 päivän palautusoikeus",
  "price.buy": "Hanki Pro",
- "price.note": "Hinnat Yhdysvaltain dollareina; Paddle näyttää paikallisen valuuttasi ja mahdolliset verot ennen maksua.",
+ "price.note": "Hinnat Yhdysvaltain dollareina ilman arvonlisäveroa; Paddle näyttää paikallisen valuuttasi ja mahdolliset verot ennen maksua.",
  "bundle.1": "Pro sekä <b>bubbleTranslateen että deskMonkiin</b> yhdellä maksulla",
  "bundle.2": "Maksetaan PLX:llä, pelamxin tokenilla Solanassa",
  "bundle.3": "Tarvitset Solana-lompakon, kuten Phantomin; ei uusiudu itsestään",

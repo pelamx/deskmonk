@@ -102,7 +102,7 @@
  "price.p5": "一个许可证，<b>最多 3 台电脑</b>",
  "price.p6": "随时取消 · 14 天退款",
  "price.buy": "获取 Pro",
- "price.note": "价格以美元计；付款前 Paddle 会显示你所在地的货币金额和税费。",
+ "price.note": "价格以美元计，不含增值税；付款前 Paddle 会显示你所在地的货币金额和税费。",
  "bundle.1": "一次付款，<b>bubbleTranslate 和 deskMonk</b> 均升级为 Pro",
  "bundle.2": "使用 PLX 支付，即 pelamx 在 Solana 上的代币",
  "bundle.3": "需要 Phantom 等 Solana 钱包；不会自动续订",

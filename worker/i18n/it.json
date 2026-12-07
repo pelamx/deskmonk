@@ -102,7 +102,7 @@
  "price.p5": "Una licenza per <b>un massimo di 3 computer</b>",
  "price.p6": "Disdetta in qualsiasi momento · rimborso entro 14 giorni",
  "price.buy": "Passa a Pro",
- "price.note": "Prezzi in USD; Paddle mostra la valuta locale e le eventuali imposte prima del pagamento.",
+ "price.note": "Prezzi in USD, IVA esclusa; Paddle mostra la valuta locale e le eventuali imposte prima del pagamento.",
  "bundle.1": "Pro in <b>bubbleTranslate e deskMonk</b> con un solo pagamento",
  "bundle.2": "Si paga in PLX, il token di pelamx su Solana",
  "bundle.3": "Serve un wallet Solana come Phantom; non si rinnova da solo",

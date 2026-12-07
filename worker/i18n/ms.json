@@ -102,7 +102,7 @@
  "price.p5": "Satu lesen untuk <b>sehingga 3 komputer</b>",
  "price.p6": "Batal bila-bila masa · bayaran balik 14 hari",
  "price.buy": "Dapatkan Pro",
- "price.note": "Harga dalam USD; Paddle menunjukkan mata wang tempatan anda dan sebarang cukai sebelum anda membayar.",
+ "price.note": "Harga dalam USD, tidak termasuk VAT; Paddle menunjukkan mata wang tempatan anda dan sebarang cukai sebelum anda membayar.",
  "bundle.1": "Pro dalam <b>bubbleTranslate dan deskMonk</b> dengan satu bayaran",
  "bundle.2": "Dibayar dengan PLX, token pelamx di Solana",
  "bundle.3": "Memerlukan dompet Solana seperti Phantom; tidak diperbaharui sendiri",

@@ -102,7 +102,7 @@
  "price.p5": "Eén licentie voor <b>maximaal 3 computers</b>",
  "price.p6": "Altijd opzegbaar · 14 dagen geld terug",
  "price.buy": "Pro nemen",
- "price.note": "Prijzen in USD; Paddle toont je lokale valuta en eventuele belasting voordat je betaalt.",
+ "price.note": "Prijzen in USD, excl. btw; Paddle toont je lokale valuta en eventuele belasting voordat je betaalt.",
  "bundle.1": "Pro in <b>bubbleTranslate en deskMonk</b> met één betaling",
  "bundle.2": "Betaald in PLX, het pelamx-token op Solana",
  "bundle.3": "Vereist een Solana-wallet zoals Phantom; wordt niet automatisch verlengd",

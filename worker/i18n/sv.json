@@ -102,7 +102,7 @@
  "price.p5": "En licens för <b>upp till 3 datorer</b>",
  "price.p6": "Avsluta när som helst · 14 dagars återbetalning",
  "price.buy": "Skaffa Pro",
- "price.note": "Priser i USD; Paddle visar din lokala valuta och eventuell skatt innan du betalar.",
+ "price.note": "Priser i USD exkl. moms; Paddle visar din lokala valuta och eventuell skatt innan du betalar.",
  "bundle.1": "Pro i <b>bubbleTranslate och deskMonk</b> med en betalning",
  "bundle.2": "Betalas i PLX, pelamx token på Solana",
  "bundle.3": "Kräver en Solana-plånbok som Phantom; förnyas inte automatiskt",
