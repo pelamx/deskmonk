@@ -1687,6 +1687,10 @@ impl App {
                     });
                 }
             });
+            // Right under the buttons, so a failed App Store purchase never looks like nothing happened.
+            if APPSTORE && !self.pro_error.is_empty() {
+                ui.label(RichText::new(&self.pro_error).color(DANGER));
+            }
             if self.store_busy {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1708,9 +1712,6 @@ impl App {
             if APPSTORE {
                 ui.add_space(12.0);
                 self.store_terms(ui, muted);
-                if !self.pro_error.is_empty() {
-                    ui.label(RichText::new(&self.pro_error).color(DANGER));
-                }
             }
         }
     }
