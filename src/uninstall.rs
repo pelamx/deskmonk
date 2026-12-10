@@ -181,6 +181,11 @@ fn own_files(app: &Path) -> (Vec<PathBuf>, Remover, bool) {
         // shortcut: system packages (apt, dnf, pacman) are left to the package manager; dpkg -S / rpm -qf + pkexec would do it here.
         return (Vec::new(), None, true);
     }
+    // A copy that renames or hides a system launcher (Omarchy keeps many) stands for the system package's app.
+    let name = app.file_name().unwrap_or_default();
+    if crate::applock::app_dirs().iter().any(|d| !d.starts_with(&home) && d.join(name).exists()) {
+        return (Vec::new(), None, true);
+    }
     let mut own = vec![app.to_path_buf()];
     own.extend(exe_of(&text).filter(|exe| exe.starts_with(&home)));
     (own, None, false)

@@ -328,6 +328,21 @@ fn the_app_works() {
         for p in kept {
             assert!(p.exists(), "{} should stay", p.display());
         }
+        // Linux: a home copy of a system launcher is the system app; its program and the launcher itself stay.
+        let system_app = fs::read_dir("/usr/share/applications").into_iter().flatten().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "desktop"));
+        if let Some(system_app) = system_app.filter(|_| cfg!(target_os = "linux")) {
+            let copy = home.join(".local/share/applications").join(system_app.file_name().unwrap());
+            fs::copy(&system_app, &copy).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().pick_uninstall(copy.clone(), ctx);
+            until(&mut h, "finding a system app's files", |a| a.un_found.is_some());
+            let found = h.state().un_found.as_ref().unwrap();
+            assert!(found.system, "a copy of a system launcher is a system app");
+            assert!(!found.parts.iter().any(|p| p.path == copy), "its launcher is not offered");
+            h.state_mut().un_found = None;
+            h.state_mut().un_app = None;
+            fs::remove_file(&copy).unwrap();
+        }
     }
 
     assert!(h.query_all_by_label(concat!("v", env!("CARGO_PKG_VERSION"))).next().is_some(), "the version is on screen");

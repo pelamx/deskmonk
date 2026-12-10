@@ -486,7 +486,7 @@ pub(crate) fn exe_of(text: &str) -> Option<PathBuf> {
 #[cfg(target_os = "linux")]
 fn is_generic(path: &Path) -> bool {
     let base = path.file_name().unwrap_or_default().to_string_lossy();
-    let generic = ["flatpak", "snap", "sh", "bash", "dash", "zsh", "env", "java", "perl", "node", "wine", "gio", "xdg-open", "sudo", "pkexec", "dotnet", "mono", "ruby", "php"];
+    let generic = ["flatpak", "snap", "sh", "bash", "dash", "zsh", "env", "java", "perl", "node", "wine", "gio", "xdg-open", "sudo", "pkexec", "dotnet", "mono", "ruby", "php", "uwsm", "uwsm-app", "app2unit", "xdg-terminal-exec", "systemd-run"];
     generic.contains(&base.as_ref()) || base.starts_with("python") || base.starts_with("electron")
 }
 
