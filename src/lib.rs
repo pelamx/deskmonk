@@ -358,6 +358,10 @@ pub fn scan_default(
     let places = scan::Places::system();
     let mut roots = vec![root];
     roots.extend(places.downloads.as_deref());
+    // A whole-home scan also takes the caches kept outside the home folder (macOS's /var/folders/…/C).
+    if dirs::home_dir().is_some_and(|h| h.starts_with(root)) {
+        roots.extend(places.junk.iter().filter(|j| !j.starts_with(root)).map(PathBuf::as_path));
+    }
     scan::scan(&roots, &places, progress, &mut on_partial)
 }
 

@@ -15,6 +15,10 @@ const DUP_MIN: u64 = 32 * 1024;
 /// Never descended into: deleting anything inside breaks repos / projects, and they are huge to walk.
 const SKIP_DIRS: &[&str] = &[".git", "node_modules"];
 
+/// Folders Chromium and Electron apps (VS Code, Slack, Discord, Claude, Obsidian…) keep their caches in, inside
+/// their own settings folder rather than the OS cache folder; often hundreds of MB each.
+const APP_CACHE_DIRS: &[&str] = &["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "GrShaderCache", "ShaderCache", "CachedData"];
+
 const JUNK_NAMES: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 const JUNK_EXT: &[&str] = &[
     "tmp",
@@ -105,8 +109,69 @@ pub fn junk_roots() -> Vec<PathBuf> {
     if let Some(h) = &home {
         roots.extend(fs::read_dir(h.join(".var/app")).into_iter().flatten().flatten().map(|e| e.path().join("cache")).filter(|c| c.is_dir()));
     }
+    #[cfg(target_os = "macos")]
+    if let Some(h) = &home {
+        // Sandboxed apps (Teams, App Store apps) cache inside their container, not in ~/Library/Caches.
+        roots.extend(fs::read_dir(h.join("Library/Containers")).into_iter().flatten().flatten().map(|e| e.path().join("Data/Library/Caches")).filter(|c| c.is_dir()));
+        roots.push(h.join("Library/Developer/Xcode/DerivedData"));
+        roots.extend(system_cache_dir());
+    }
+    roots.extend(dirs::config_dir().map(|c| app_cache_dirs(&c)).unwrap_or_default());
     roots.extend(home.map(|h| h.join(".npm").join("_cacache")));
     roots
+}
+
+/// The cache folders of Chromium and Electron apps in `base` (Application Support, ~/.config, AppData\Roaming):
+/// <app>/Cache, <app>/Default/GPUCache, <app>/Partitions/<name>/Code Cache.
+fn app_cache_dirs(base: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut walk = WalkDir::new(base).min_depth(2).max_depth(4).into_iter();
+    while let Some(entry) = walk.next() {
+        let Ok(entry) = entry else { continue };
+        if entry.file_type().is_dir() && APP_CACHE_DIRS.contains(&entry.file_name().to_str().unwrap_or("")) {
+            found.push(entry.into_path());
+            walk.skip_current_dir();
+        }
+    }
+    found
+}
+
+/// macOS's per-user cache folder (/var/folders/…/C): the clang module cache, browser helpers, games and other apps
+/// cache there, outside the home folder. Only for the account's own home: a test that points HOME at a throwaway
+/// folder must not reach the real one.
+#[cfg(target_os = "macos")]
+pub fn system_cache_dir() -> Option<PathBuf> {
+    let pw = unsafe { libc::getpwuid(libc::getuid()) };
+    if pw.is_null() {
+        return None;
+    }
+    let account_home = PathBuf::from(unsafe { std::ffi::CStr::from_ptr((*pw).pw_dir) }.to_str().ok()?);
+    if dirs::home_dir()? != account_home {
+        return None;
+    }
+    let mut buf = [0u8; 1024];
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_CACHE_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    let dir = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?.to_str().ok()?.trim_end_matches('/');
+    Some(PathBuf::from(dir)).filter(|d| d.is_dir())
+}
+
+/// Caches of macOS's own services in that folder (Dock and app icons, fonts, Launch Services, WebKit): they are in
+/// use all the time, and deleting them leaves blank icons or a font rebuild until the next restart.
+fn is_system_cache(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        let dir = DIR.get_or_init(system_cache_dir);
+        dir.is_some() && path.parent() == dir.as_deref() && path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("com.apple."))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
 }
 
 /// Well-known folders the classification depends on.
@@ -220,7 +285,8 @@ pub fn scan(
     // The whole trash is one item; caches are one item per app folder.
     let junk_key = |path: &Path| {
         let (jroot, rel) = places.junk.iter().find_map(|j| Some((j, path.strip_prefix(j).ok()?)))?;
-        if places.trash.as_ref() == Some(jroot) {
+        // A Chromium cache folder is one item, not one per data file in it.
+        if places.trash.as_ref() == Some(jroot) || jroot.file_name().is_some_and(|n| APP_CACHE_DIRS.contains(&n.to_str().unwrap_or(""))) {
             Some(jroot.clone())
         } else {
             Some(jroot.join(rel.components().next()?))
@@ -242,7 +308,7 @@ pub fn scan(
     for root in roots {
         let walk = WalkDir::new(root)
             .into_iter()
-            .filter_entry(|e| !SKIP_DIRS.contains(&e.file_name().to_str().unwrap_or("")));
+            .filter_entry(|e| !SKIP_DIRS.contains(&e.file_name().to_str().unwrap_or("")) && !is_system_cache(e.path()));
         for entry in walk.filter_map(Result::ok) {
             if last_report.elapsed() > Duration::from_secs(1) {
                 on_partial(snapshot(&junk_dirs, &flagged), Phase::Walking);
@@ -518,6 +584,20 @@ mod tests {
         assert_eq!(progress.load(Ordering::Relaxed), 12); // node_modules and .git not walked
         assert_eq!(items.len(), 6);
         assert_eq!(human_size(1536), "1.5 KB");
+    }
+
+    #[test]
+    fn finds_electron_app_caches() {
+        let dir = std::env::temp_dir().join(format!("deskmonk-appcache-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["Code/Cache/Cache_Data", "Code/CachedData", "Code/User", "Google/Chrome/Default/GPUCache", "Claude/Partitions/x/Code Cache", "Cache/inner", "Notes/MyCache", "Deep/a/b/c/Cache"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        fs::write(dir.join("Notes/Cache"), "a file, not a folder").unwrap();
+        let mut found: Vec<String> = app_cache_dirs(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string()).collect();
+        found.sort();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, ["Claude/Partitions/x/Code Cache", "Code/Cache", "Code/CachedData", "Google/Chrome/Default/GPUCache"]);
     }
 
     #[test]

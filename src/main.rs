@@ -49,6 +49,8 @@ mod no_private_api {
 
 /// Mac App Store build: sandboxed, Pro through Apple, no App Lock.
 const APPSTORE: bool = cfg!(feature = "appstore");
+/// The Uninstaller is hidden until it works well everywhere (all platforms went back to 0.5.16 without it).
+const UNINSTALLER: bool = false;
 const APPLE_EULA: &str = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 const PRIVACY_POLICY: &str = "https://deskmonk.app/privacy";
 
@@ -888,7 +890,7 @@ impl App {
             }
         }
         // Not in the sandbox: it may not touch other apps or their files.
-        if !APPSTORE {
+        if UNINSTALLER && !APPSTORE {
             let sub = t("Uygulama ve artıkları", "Apps and their leftovers", "Apps y sus restos");
             if nav_item(ui, self.page == Page::Uninstall, "📤", t("Kaldırıcı", "Uninstaller", "Desinstalador"), 0, sub).clicked() {
                 self.page = Page::Uninstall;
