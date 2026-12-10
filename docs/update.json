@@ -5,9 +5,9 @@
     "version": "0.5.16"
   },
   "macos": {
-    "sha256": "baeab7eb06da611f0335c0b416e249e7756b1c53564819b5c20a6a0ac539feca",
-    "url": "/downloads/deskMonk-0.5.16-macos.dmg",
-    "version": "0.5.16"
+    "sha256": "42c13fbb5b7200dfdd1c62db5b4dc1e7fbb85098b5e3cb0e399cd995bf2c5389",
+    "url": "/downloads/deskMonk-0.5.18-macos.dmg",
+    "version": "0.5.18"
   },
   "windows-x86_64": {
     "sha256": "7652568f5be43d53dc8c2c999a1360504f878f2e0699f630a351f5ea95483e63",
