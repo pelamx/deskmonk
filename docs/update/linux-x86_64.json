@@ -1,9 +1,9 @@
 {
   "linux-x86_64": {
-    "download": "/downloads/deskMonk-0.5.16-linux-x86_64.AppImage",
-    "sha256": "e026c6026fc56bf90b51c0a3babece3ba3869bf7d5e1c56ff78c068a18c07203",
-    "size": 11946488,
-    "url": "/downloads/update/deskMonk-0.5.16-linux-x86_64.tar.gz",
-    "version": "0.5.16"
+    "download": "/downloads/deskMonk-0.5.22-linux-x86_64.AppImage",
+    "sha256": "1aabd2770b65336e40f2b3e066889908b3da4280e6bcb50cd5f7f01c231f3929",
+    "size": 11966968,
+    "url": "/downloads/update/deskMonk-0.5.22-linux-x86_64.tar.gz",
+    "version": "0.5.22"
   }
 }
