@@ -2679,7 +2679,7 @@ impl App {
         };
         let name = applock::name(&app);
         ui.horizontal(|ui| {
-            if ui.add_enabled(self.un_job.is_none(), egui::Button::new(t("← Tüm uygulamalar", "← All apps", "← Todas las apps"))).clicked() {
+            if ui.add_enabled(self.un_job.is_none(), egui::Button::new(t("⬅ Tüm uygulamalar", "⬅ All apps", "⬅ Todas las apps"))).clicked() {
                 self.un_app = None;
                 self.un_found = None;
                 self.un_scan = None;
