@@ -32,9 +32,12 @@ files (`worker/src/site.ts`), and installed apps read their own platform's file 
 
 "commit push deploy" means a release of this machine's platform:
 
-1. `git pull --rebase` first. The version in `Cargo.toml` must be higher than every platform's current one (look at
-   all `docs/update/*.json` and `git tag`), so two machines never ship different builds under one number. Bump it,
-   commit, push, and tag that commit `v<version>`; every platform builds that version from that commit.
+1. `git pull --rebase` first. The platforms' versions stay next to each other; never jump ahead of the others. If
+   another platform already shipped a tag this platform hasn't (look at all `docs/update/*.json` and `git tag`),
+   release that same tag: build it from its commit, with no bump and no new tag. Only when this platform is already
+   on the newest tag and there is new code to ship, bump `Cargo.toml` to the next number after the newest tag (never
+   skipping one), commit, push, and tag that commit `v<version>`; every platform then builds that version from that
+   commit. One number is always one build, so never ship different code under an existing tag.
 2. Build this platform's app from that commit, with `DESKMONK_TELEMETRY_URL=https://deskmonk.app/api/events` and
    `DESKMONK_LICENSE_URL=https://deskmonk.app` set. Mac: `packaging/macos.sh` (signed and notarized; CI's ad-hoc DMG
    never goes on the site).
