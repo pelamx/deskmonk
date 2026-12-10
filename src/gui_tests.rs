@@ -79,6 +79,7 @@ fn the_app_works() {
     let other_b = write(&home, "Projects/y.bin", b'c');
     let notes = write(&home, "Documents/notes.txt", b'd');
     let old = write(&home, "Downloads/old.zip", b'e');
+    write(&home, "Downloads/setup.iso", b'g');
     fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::now() - Duration::from_secs(200 * 24 * 3600)).unwrap();
     let movie = home.join("Documents/movie.mov");
     fs::File::create(&movie).unwrap().set_len(deskmonk::scan::LARGE_FILE + 1).unwrap();
@@ -98,9 +99,10 @@ fn the_app_works() {
     assert_eq!(count(&h, Category::OldDownload), 1);
     assert_eq!(count(&h, Category::Large), 1);
     assert_eq!(count(&h, Category::Junk), 1);
+    assert_eq!(selected_names(h.state(), Category::Installer), ["setup.iso"], "an installer in Downloads is ticked");
     let (found_n, _) = h.state().totals(None, false);
-    assert_eq!(found_n, 4 + 3, "Found adds up across the categories");
-    assert!(h.query_all_by_value("7 files").count() > 0, "the Found card shows it on screen");
+    assert_eq!(found_n, 4 + 4, "Found adds up across the categories");
+    assert!(h.query_all_by_value("8 files").count() > 0, "the Found card shows it on screen");
 
     // Deselect, then Select all, with the real buttons, on the open tab only. (The sidebar has no widget to click.)
     h.state_mut().tab = Category::Duplicate;
@@ -114,7 +116,7 @@ fn the_app_works() {
     assert_eq!(h.state().totals(Some(Category::Duplicate), true), (4, 4 * SIZE as u64));
     assert_eq!(selected_names(h.state(), Category::Junk), junk_before, "other tabs are left alone");
     // Only the duplicates go this time.
-    for cat in [Category::Junk, Category::OldDownload, Category::Large] {
+    for cat in [Category::Junk, Category::Installer, Category::OldDownload, Category::Large] {
         deskmonk::set_selection(&mut h.state_mut().items, Some(cat), false);
     }
     h.step();

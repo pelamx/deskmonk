@@ -31,21 +31,32 @@ const JUNK_EXT: &[&str] = &[
     "dmp",
 ];
 
+/// Disk images and installer packages: once the app is installed, nothing needs them.
+const INSTALLER_EXT: &[&str] = if cfg!(target_os = "macos") {
+    &["dmg", "pkg", "mpkg", "iso", "xip"]
+} else if cfg!(windows) {
+    &["msi", "iso"]
+} else {
+    &["deb", "rpm", "iso"]
+};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
     Duplicate,
     Junk,
+    Installer,
     OldDownload,
     Large,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [Self::Duplicate, Self::Junk, Self::OldDownload, Self::Large];
+    pub const ALL: [Category; 5] = [Self::Duplicate, Self::Junk, Self::Installer, Self::OldDownload, Self::Large];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Duplicate => t("Kopyalar", "Duplicates", "Duplicados"),
             Self::Junk => t("Gereksiz dosyalar", "Junk files", "Archivos basura"),
+            Self::Installer => t("Kurulum dosyaları", "Installers", "Instaladores"),
             Self::OldDownload => t("Eski indirmeler", "Old downloads", "Descargas antiguas"),
             Self::Large => t("Büyük dosyalar", "Large files", "Archivos grandes"),
         }
@@ -91,6 +102,37 @@ fn is_junk(path: &Path, app_data: &[PathBuf]) -> bool {
         .unwrap_or("")
         .to_ascii_lowercase();
     JUNK_NAMES.contains(&name) || name.ends_with('~') || JUNK_EXT.contains(&ext.as_str())
+}
+
+/// A disk image or installer package outside app data, hidden folders and the mounted images.
+fn is_installer(path: &Path, app_data: &[PathBuf], mounted: &HashSet<PathBuf>) -> bool {
+    let hidden = path.parent().is_some_and(|p| {
+        p.components().any(|c| matches!(c, Component::Normal(n) if n.to_string_lossy().starts_with('.')))
+    });
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    INSTALLER_EXT.contains(&ext.as_str()) && !hidden && !app_data.iter().any(|a| path.starts_with(a)) && !mounted.contains(path)
+}
+
+/// Disk images in use right now (mounted), which are not offered.
+fn mounted_images() -> HashSet<PathBuf> {
+    if cfg!(target_os = "macos") {
+        let out = std::process::Command::new("hdiutil").arg("info").output().map(|o| o.stdout).unwrap_or_default();
+        String::from_utf8_lossy(&out)
+            .lines()
+            .filter_map(|l| l.strip_prefix("image-path"))
+            .filter_map(|l| l.split_once(':'))
+            .map(|(_, p)| PathBuf::from(p.trim()))
+            .collect()
+    } else {
+        // Linux loop devices (a mounted .iso); Windows has no file to read this from.
+        fs::read_dir("/sys/block")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| fs::read_to_string(e.path().join("loop/backing_file")).ok())
+            .map(|p| PathBuf::from(p.trim()))
+            .collect()
+    }
 }
 
 /// Folders whose whole content is safe to delete: caches regenerate, the trash is already "deleted".
@@ -280,6 +322,8 @@ pub fn scan(
     let mut locked: HashSet<PathBuf> = HashSet::new(); // the same and not ours: their content cannot be deleted at all
     let mut stuck: HashSet<PathBuf> = HashSet::new(); // junk items with such a folder inside
     let mut last_report = Instant::now();
+    let mounted = mounted_images();
+    let desktop = dirs::desktop_dir();
     #[cfg(unix)]
     let mut inodes: HashSet<(u64, u64)> = HashSet::new(); // files with more than one name (hard links) seen so far
     // The whole trash is one item; caches are one item per app folder.
@@ -362,8 +406,15 @@ pub fn scan(
             }
             let modified = meta.modified().unwrap_or(now);
             let old = now.duration_since(modified).unwrap_or_default() > OLD_DOWNLOAD;
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let in_repo = path.ancestors().any(|a| repos.contains(a));
+            let packaged = cfg!(target_os = "macos") && in_package(rel);
             let class = if is_junk(&path, &places.app_data) {
                 Some((Category::Junk, true))
+            } else if !in_repo && !packaged && is_installer(&path, &places.app_data, &mounted) {
+                // Elsewhere it may be kept on purpose (a virtual machine's .iso, an archive of releases).
+                let ticked = places.downloads.iter().chain(&desktop).any(|d| path.starts_with(d));
+                Some((Category::Installer, ticked))
             } else if old
                 && places
                     .downloads
@@ -385,13 +436,11 @@ pub fn scan(
                     selected,
                 });
             }
-            let rel = path.strip_prefix(root).unwrap_or(&path);
             let hidden = rel.parent().is_some_and(|p| {
                 p.components()
                     .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
             });
-            let packaged = cfg!(target_os = "macos") && in_package(rel);
-            if size >= DUP_MIN && !hidden && !packaged && !path.ancestors().any(|a| repos.contains(a)) {
+            if size >= DUP_MIN && !hidden && !packaged && !in_repo {
                 by_size.entry(size).or_default().push(path);
             }
         }
@@ -584,6 +633,32 @@ mod tests {
         assert_eq!(progress.load(Ordering::Relaxed), 12); // node_modules and .git not walked
         assert_eq!(items.len(), 6);
         assert_eq!(human_size(1536), "1.5 KB");
+    }
+
+    #[test]
+    fn finds_installers() {
+        let dir = std::env::temp_dir().join(format!("deskmonk-inst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["dl", "vm", "repo/.git", "lib", ".hidden"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["dl/a.iso", "dl/b.ISO", "vm/c.iso", "repo/d.iso", "lib/e.iso", ".hidden/f.iso", "dl/g.zip"] {
+            fs::write(dir.join(f), f).unwrap();
+        }
+        let places = Places { trash: None, downloads: Some(dir.join("dl")), junk: vec![], user: vec![], app_data: vec![dir.join("lib")] };
+        let mounted = HashSet::from([dir.join("dl/mounted.iso")]);
+        assert!(is_installer(&dir.join("dl/a.iso"), &places.app_data, &mounted));
+        assert!(!is_installer(&dir.join("dl/mounted.iso"), &places.app_data, &mounted));
+        let items = scan(&[&dir], &places, &AtomicUsize::new(0), |_, _| {});
+        fs::remove_dir_all(&dir).unwrap();
+        let mut found: Vec<(String, bool)> = items
+            .iter()
+            .filter(|i| i.category == Category::Installer)
+            .map(|i| (i.path.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/"), i.selected))
+            .collect();
+        found.sort();
+        // Not the one in a repo, in app data, in a hidden folder, nor a .zip; ticked only in Downloads.
+        assert_eq!(found, [("dl/a.iso".into(), true), ("dl/b.ISO".into(), true), ("vm/c.iso".into(), false)]);
     }
 
     #[test]

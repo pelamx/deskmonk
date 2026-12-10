@@ -501,6 +501,7 @@ fn icon(cat: Category) -> &'static str {
     match cat {
         Category::Duplicate => "📋",
         Category::Junk => "🗑",
+        Category::Installer => "💿",
         Category::OldDownload => "⬇",
         Category::Large => "📦",
     }
@@ -517,6 +518,11 @@ fn description(cat: Category) -> &'static str {
             t("Uygulama önbellekleri, çöp kutusu, geçici dosyalar, yedekler ve loglar. Önbellekler gerektiğinde yeniden oluşturulur.",
               "App caches, the trash, temporary files, backups and logs. Caches are rebuilt when needed.",
               "Cachés de apps, la papelera, archivos temporales, copias de seguridad y registros. Las cachés se regeneran cuando hace falta.")
+        }
+        Category::Installer => {
+            t("Disk görüntüleri ve kurulum paketleri. Uygulama kurulduktan sonra gerekmez; İndirilenler ve Masaüstündekiler seçilir.",
+              "Disk images and installer packages. Once the app is installed they are not needed; the ones in Downloads and on the Desktop are selected.",
+              "Imágenes de disco y paquetes de instalación. Una vez instalada la app ya no hacen falta; se seleccionan los de Descargas y el Escritorio.")
         }
         Category::OldDownload => {
             t("İndirilenler klasöründe 90 günden uzun süredir değişmemiş dosyalar.",
