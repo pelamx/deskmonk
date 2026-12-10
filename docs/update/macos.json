@@ -1,9 +1,9 @@
 {
   "macos": {
-    "download": "/downloads/deskMonk-0.5.18-macos.dmg",
-    "sha256": "42c13fbb5b7200dfdd1c62db5b4dc1e7fbb85098b5e3cb0e399cd995bf2c5389",
-    "size": 17737694,
-    "url": "/downloads/deskMonk-0.5.18-macos.dmg",
-    "version": "0.5.18"
+    "download": "/downloads/deskMonk-0.5.19-macos.dmg",
+    "sha256": "ac3ae3082aee5cfe195cad44ebd5fa665d4cd0b47effa5cf6264b17a6cea5b33",
+    "size": 17743524,
+    "url": "/downloads/deskMonk-0.5.19-macos.dmg",
+    "version": "0.5.19"
   }
 }
