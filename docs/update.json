@@ -10,8 +10,8 @@
     "version": "0.5.23"
   },
   "windows-x86_64": {
-    "sha256": "901f960ded7e69ee047262e8240150878ccf58526a67db3960398c9c8a832d5b",
-    "url": "/downloads/update/deskMonk-0.5.22-windows-x86_64.tar.gz",
-    "version": "0.5.22"
+    "sha256": "08616d87c15ded00aa3cb4a7b1a80c4ca946c64918878343ca416db433d32550",
+    "url": "/downloads/update/deskMonk-0.5.23-windows-x86_64.tar.gz",
+    "version": "0.5.23"
   }
 }
