@@ -594,7 +594,7 @@ mod tests {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         fs::write(dir.join("Notes/Cache"), "a file, not a folder").unwrap();
-        let mut found: Vec<String> = app_cache_dirs(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().display().to_string()).collect();
+        let mut found: Vec<String> = app_cache_dirs(&dir).iter().map(|p| p.strip_prefix(&dir).unwrap().to_string_lossy().replace('\\', "/")).collect();
         found.sort();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, ["Claude/Partitions/x/Code Cache", "Code/Cache", "Code/CachedData", "Google/Chrome/Default/GPUCache"]);
