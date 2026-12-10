@@ -247,7 +247,7 @@ fn apps_in(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
             if depth > 0 {
                 apps_in(&path, depth - 1, out);
             }
-        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXT)) && is_gui_app(&path) {
+        } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXT)) && listable(&path) && is_gui_app(&path) {
             let named = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase() == folder;
             let candidate = (named, meta.len(), path);
             if best.as_ref().is_none_or(|b| (b.0, b.1) < (candidate.0, candidate.1)) {
@@ -256,6 +256,14 @@ fn apps_in(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         }
     }
     out.extend(best.map(|(_, _, path)| path));
+}
+
+/// Not an update waiting for the next start: VS Code's new_Code.exe is often bigger than Code.exe and would be
+/// taken for the app, which locking would then miss.
+#[cfg(windows)]
+fn listable(exe: &Path) -> bool {
+    let stem = exe.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    !stem.starts_with("new_") && !stem.starts_with("old_")
 }
 
 /// Windows marks GUI programs in the PE header. Console tools (bash, gh, 7za, updaters) share the
@@ -823,11 +831,14 @@ mod tests {
         // A real program folder: the app, its updater and a helper, plus a nested one.
         fs::create_dir_all(dir.join("Notes")).unwrap();
         fs::create_dir_all(dir.join("Browser/Application")).unwrap();
+        fs::create_dir_all(dir.join("My Editor")).unwrap();
         for (path, bytes) in [
             ("Notes/notes.exe", 10),          // named after the folder: the app
             ("Notes/notes_updater.exe", 900), // bigger, but not the folder's name
             ("Notes/readme.txt", 10),
             ("Browser/Application/browser.exe", 10),
+            ("My Editor/Editor.exe", 10),
+            ("My Editor/new_Editor.exe", 900), // an update waiting for the next start, not the app
         ] {
             fs::write(dir.join(path), vec![0u8; bytes]).unwrap();
         }
@@ -835,7 +846,7 @@ mod tests {
         apps_in(&dir, 2, &mut found);
         found.sort();
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(found, vec![dir.join("Browser/Application/browser.exe"), dir.join("Notes/notes.exe")]);
+        assert_eq!(found, vec![dir.join("Browser/Application/browser.exe"), dir.join("My Editor/Editor.exe"), dir.join("Notes/notes.exe")]);
 
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         assert!(!can_lock(Path::new(&format!(r"{system}\explorer.exe"))), "the desktop must stay unlockable");

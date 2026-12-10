@@ -31,8 +31,30 @@ pub fn removable(app: &Path) -> bool {
         const SF_RESTRICTED: u32 = 0x0008_0000;
         !app.starts_with("/System") && app.symlink_metadata().is_ok_and(|m| m.st_flags() & SF_RESTRICTED == 0)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+        app.symlink_metadata().is_ok() && !windows_own(app, ROOTS.get_or_init(crate::applock::app_dirs))
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     app.symlink_metadata().is_ok()
+}
+
+/// Windows' own programs in Program Files (Defender, Media Player, Mail) and the parts other apps need (WebView2,
+/// Edge's updater): Windows keeps them, and nothing deskMonk could do would remove them.
+#[cfg(any(windows, test))]
+fn windows_own(app: &Path, roots: &[PathBuf]) -> bool {
+    const OWN: [&str; 17] = [
+        "internet explorer", "windows defender", "windows defender advanced threat protection", "windows mail",
+        "windows media player", "windows photo viewer", "windows nt", "windows portable devices", "windows security",
+        "windows sidebar", "windowspowershell", "windowsapps", "modifiablewindowsapps", "common files",
+        "microsoft\\edgeupdate", "microsoft\\edgewebview", "microsoft\\edgecore",
+    ];
+    let Some(rel) = roots.iter().find_map(|r| app.strip_prefix(r).ok()) else { return false };
+    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect();
+    let first = parts.first().cloned().unwrap_or_default();
+    let two = parts.get(..2).map(|p| p.join("\\")).unwrap_or_default();
+    OWN.contains(&first.as_str()) || OWN.contains(&two.as_str())
 }
 
 /// Looks up the app's files and their sizes; walks folders, so call it off the UI thread.
@@ -243,7 +265,7 @@ fn programs() -> Vec<Program> {
         .map(|k| format!("'{k}\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"))
         .join(",");
     let script = format!(
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(Get-ItemProperty {keys} -ErrorAction SilentlyContinue | Where-Object UninstallString | Select-Object InstallLocation,DisplayIcon,UninstallString)"
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(Get-ItemProperty {keys} -ErrorAction SilentlyContinue | Where-Object {{ $_.UninstallString -and $_.SystemComponent -ne 1 }} | Select-Object InstallLocation,DisplayIcon,UninstallString)"
     );
     match std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).creation_flags(NO_WINDOW).output() {
         Ok(out) => parse_programs(&String::from_utf8_lossy(&out.stdout)),
@@ -289,7 +311,9 @@ fn folder_of(value: &str) -> String {
     key(&split_command(value).0).rsplit_once('\\').map(|(dir, _)| dir.to_string()).unwrap_or_default()
 }
 
-/// The entry whose folder (install location, icon's or uninstaller's folder) holds `exe`, the closest one if several.
+/// The entry whose folder holds `exe`, the closest one if several: its install location when it names one, otherwise
+/// its icon's or uninstaller's folder. An entry with a location elsewhere never matches by its uninstaller: Visual
+/// Studio Build Tools' uninstaller is the Visual Studio Installer's setup.exe, and must not be taken for it.
 /// `roots` (Program Files, Windows) never count as an app's folder: an uninstaller sitting right in one would match every app.
 #[cfg(any(windows, test))]
 fn program_for<'a>(exe: &str, programs: &'a [Program], roots: &[String]) -> Option<&'a Program> {
@@ -297,8 +321,8 @@ fn program_for<'a>(exe: &str, programs: &'a [Program], roots: &[String]) -> Opti
     programs
         .iter()
         .filter_map(|p| {
-            [key(&p.location), folder_of(&p.icon), folder_of(&p.uninstall)]
-                .into_iter()
+            let dirs = if p.location.is_empty() { vec![folder_of(&p.icon), folder_of(&p.uninstall)] } else { vec![key(&p.location)] };
+            dirs.into_iter()
                 .filter(|dir| !dir.is_empty() && !roots.contains(dir) && exe.starts_with(&format!("{dir}\\")))
                 .map(|dir| dir.len())
                 .max()
@@ -355,13 +379,22 @@ fn own_files(app: &Path) -> (Vec<PathBuf>, Remover, bool) {
 /// name under it) for Program Files\Google\Chrome\Application\chrome.exe.
 #[cfg(windows)]
 fn leftovers(app: &Path) -> Vec<PathBuf> {
+    let local = dirs::data_local_dir();
+    let low = local.as_ref().and_then(|l| l.parent().map(|p| p.join("LocalLow")));
+    let bases: Vec<PathBuf> = [dirs::config_dir(), local, low].into_iter().flatten().collect();
+    leftovers_in(app, &crate::applock::app_dirs(), &bases)
+}
+
+/// `leftovers` with the program folders (`roots`) and the AppData folders (`bases`) given, for the tests.
+#[cfg(any(windows, test))]
+fn leftovers_in(app: &Path, roots: &[PathBuf], bases: &[PathBuf]) -> Vec<PathBuf> {
     // Shared by many programs or by Windows; never taken on a name match alone.
     const SHARED: [&str; 27] = [
         "microsoft", "packages", "programs", "temp", "google", "apple", "adobe", "intel", "nvidia", "nvidia corporation", "amd",
         "mozilla", "deskmonk", "crashdumps", "d3dscache", "windows", "history", "virtualstore", "publishers", "comms",
         "connecteddevicesplatform", "package cache", "app", "bin", "launcher", "setup", "update",
     ];
-    let rel: Vec<String> = crate::applock::app_dirs()
+    let rel: Vec<String> = roots
         .iter()
         .find_map(|root| app.parent()?.strip_prefix(root).ok())
         .map(|r| r.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
@@ -369,10 +402,8 @@ fn leftovers(app: &Path) -> Vec<PathBuf> {
     let mut names: Vec<String> = app.file_stem().map(|s| s.to_string_lossy().to_lowercase()).into_iter().collect();
     names.extend(rel.first().map(|r| r.to_lowercase()));
     names.retain(|n| !n.is_empty() && !SHARED.contains(&n.as_str()));
-    let local = dirs::data_local_dir();
-    let low = local.as_ref().and_then(|l| l.parent().map(|p| p.join("LocalLow")));
     let mut paths = Vec::new();
-    for base in [dirs::config_dir(), local, low].into_iter().flatten() {
+    for base in bases {
         if let [vendor, product, ..] = rel.as_slice() {
             paths.push(base.join(vendor).join(product));
         }
@@ -430,6 +461,18 @@ mod tests {
         assert!(find("C:\\Program Files\\Other\\other.exe").is_none(), "an entry pointing at Program Files itself matches nothing");
         assert!(find("C:\\Users\\çağrı\\AppData\\Local\\Programs\\Foo\\Foo.exe").is_some(), "non-ASCII user folders");
 
+        // Build Tools' uninstaller is the Installer's setup.exe; the Installer must get its own entry, never that one.
+        let vs = parse_programs(
+            r#"[{"InstallLocation":"C:\\VS\\2022\\BuildTools","DisplayIcon":"C:\\VS\\2022\\BuildTools\\devenv.ico","UninstallString":"\"C:\\VS\\Installer\\setup.exe\" uninstall --installPath \"C:\\VS\\2022\\BuildTools\""},
+                {"InstallLocation":"\"C:\\VS\\Installer\"","DisplayIcon":"\"C:\\VS\\Installer\\setup.exe\"","UninstallString":"\"C:\\VS\\Installer\\setup.exe\" /uninstall"}]"#,
+        );
+        for order in [vs.iter().collect::<Vec<_>>(), vs.iter().rev().collect()] {
+            let programs: Vec<Program> = order.iter().map(|p| Program { location: p.location.clone(), icon: p.icon.clone(), uninstall: p.uninstall.clone() }).collect();
+            assert_eq!(program_for("C:\\VS\\Installer\\setup.exe", &programs, &roots).map(|p| p.uninstall.as_str()), Some("\"C:\\VS\\Installer\\setup.exe\" /uninstall"));
+        }
+        let build_tools_only = &parse_programs(r#"[{"InstallLocation":"C:\\VS\\2022\\BuildTools","UninstallString":"C:\\VS\\Installer\\setup.exe uninstall"}]"#);
+        assert!(program_for("C:\\VS\\Installer\\setup.exe", build_tools_only, &roots).is_none(), "not by another program's uninstaller");
+
         assert_eq!(split_command("\"C:\\a b\\unins000.exe\" /S"), ("C:\\a b\\unins000.exe".into(), "/S".into()));
         assert_eq!(split_command("C:\\İz\\Uninstall Foo.exe /currentuser"), ("C:\\İz\\Uninstall Foo.exe".into(), "/currentuser".into()));
         assert_eq!(folder_of("C:\\x\\app.exe,0"), "c:\\x");
@@ -437,5 +480,36 @@ mod tests {
         assert_eq!(msi.last().unwrap(), "$p = Start-Process -FilePath 'MsiExec.exe' -Wait -PassThru -ArgumentList '/X{1234-ABCD}'; exit $p.ExitCode");
         let quoted = uninstall_command("\"C:\\Bob's Apps\\unins000.exe\"");
         assert_eq!(quoted.last().unwrap(), "$p = Start-Process -FilePath 'C:\\Bob''s Apps\\unins000.exe' -Wait -PassThru; exit $p.ExitCode");
+    }
+
+    #[test]
+    fn windows_keeps_its_own_programs() {
+        let pf = std::env::temp_dir().join("Program Files");
+        let roots = [pf.clone()];
+        assert!(windows_own(&pf.join("Windows Defender/MpCmdRun.exe"), &roots));
+        assert!(windows_own(&pf.join("Internet Explorer/iexplore.exe"), &roots));
+        assert!(windows_own(&pf.join("Microsoft/EdgeWebView/Application/msedgewebview2.exe"), &roots), "other apps need WebView2");
+        assert!(!windows_own(&pf.join("Microsoft/Edge/Application/msedge.exe"), &roots), "Edge has an uninstaller of its own");
+        assert!(!windows_own(&pf.join("Windows Kits/10/x.exe"), &roots), "the SDK is a program like any other");
+        assert!(!windows_own(&pf.join("Git/cmd/git-gui.exe"), &roots));
+        assert!(!windows_own(Path::new("elsewhere/Windows Defender/x.exe"), &roots), "only inside the program folders");
+    }
+
+    #[test]
+    fn windows_leftovers_are_the_apps_own_folders() {
+        let base = std::env::temp_dir().join(format!("deskmonk-winleft-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (pf, roaming, local) = (base.join("Programs"), base.join("Roaming"), base.join("Local"));
+        for dir in ["Roaming/Code/User", "Roaming/Notepad++", "Roaming/Codex", "Roaming/Microsoft", "Local/Google/Chrome/User Data", "Local/Google/Drive"] {
+            std::fs::create_dir_all(base.join(dir)).unwrap();
+        }
+        let roots = [pf.clone()];
+        let bases = [roaming.clone(), local.clone()];
+        let code = leftovers_in(&pf.join("Microsoft VS Code/Code.exe"), &roots, &bases);
+        assert_eq!(code, vec![roaming.join("Code")], "by the program's name, exactly");
+        assert_eq!(leftovers_in(&pf.join("Notepad++/notepad++.exe"), &roots, &bases), vec![roaming.join("Notepad++")], "by its folder's name, any case");
+        assert_eq!(leftovers_in(&pf.join("Google/Chrome/Application/chrome.exe"), &roots, &bases), vec![local.join("Google").join("Chrome")], "the vendor's folder only with the app's name under it");
+        assert!(leftovers_in(&pf.join("Microsoft/Teams/teams.exe"), &roots, &bases).is_empty(), "never a shared folder like Microsoft");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }

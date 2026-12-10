@@ -2710,9 +2710,9 @@ impl App {
             ui.set_width(ui.available_width());
             if found.system && cfg!(windows) {
                 ui.label(RichText::new(t(
-                    "Windows'ta bu uygulamanın kayıtlı bir kaldırıcısı yok ve klasörü yönetici izni istiyor. deskMonk klasörlerinizde bıraktığı dosyaları kaldırır.",
-                    "Windows has no uninstaller registered for this app, and its folder needs administrator rights. deskMonk removes the files it left in your folders.",
-                    "Windows no tiene un desinstalador registrado para esta app y su carpeta requiere permisos de administrador. deskMonk quita los archivos que dejó en sus carpetas.",
+                    "Windows'ta bu uygulamanın klasörü için kayıtlı bir kaldırıcı yok; uygulamanın kendisini Ayarlar › Uygulamalar'dan kaldırın. deskMonk klasörlerinizde bıraktığı dosyaları kaldırır.",
+                    "Windows has no uninstaller registered for this app's folder; remove the app itself in Settings › Apps. deskMonk removes the files it left in your folders.",
+                    "Windows no tiene un desinstalador registrado para la carpeta de esta app; quite la app en Configuración › Aplicaciones. deskMonk quita los archivos que dejó en sus carpetas.",
                 )).small().color(muted));
             } else if found.system {
                 ui.label(RichText::new(t(
