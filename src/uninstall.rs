@@ -15,15 +15,31 @@ pub struct Found {
     /// What removes the app itself, as shown and as run: Flatpak, Snap, or the uninstaller registered with Windows.
     /// Runs before any file goes.
     pub command: Remover,
+    /// Another installed copy of the app (same bundle id or name) that uses the same settings, so they stay.
+    pub shared: Option<PathBuf>,
     /// Only something else can remove the app (a Linux system package, a Windows program with no uninstaller
     /// in a folder that needs admin rights), so only the leftovers are offered.
     pub system: bool,
 }
 
+/// Whether the app can be removed at all: macOS's own apps live on the sealed system volume, and the ones that show
+/// in /Applications (Safari) are links into it that the system protects (the "restricted" flag).
+pub fn removable(app: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const SF_RESTRICTED: u32 = 0x0008_0000;
+        !app.starts_with("/System") && app.symlink_metadata().is_ok_and(|m| m.st_flags() & SF_RESTRICTED == 0)
+    }
+    #[cfg(not(target_os = "macos"))]
+    app.symlink_metadata().is_ok()
+}
+
 /// Looks up the app's files and their sizes; walks folders, so call it off the UI thread.
 pub fn find(app: &Path) -> Found {
     let (own, command, system) = own_files(app);
-    let mut leftovers = leftovers(app);
+    let shared = shared_with(app);
+    let mut leftovers = if shared.is_some() { Vec::new() } else { leftovers(app) };
     leftovers.retain(|p| !own.contains(p));
     leftovers.dedup();
     let item = |path: PathBuf| Item { size: size(&path), path, category: Category::Junk, group: 0, selected: true };
@@ -31,7 +47,7 @@ pub fn find(app: &Path) -> Found {
     let mut rest: Vec<Item> = leftovers.into_iter().map(item).collect();
     rest.sort_by_key(|p| std::cmp::Reverse(p.size));
     parts.extend(rest);
-    Found { parts, command, system }
+    Found { parts, command, shared, system }
 }
 
 /// Runs the package tool, then moves the ticked parts to the Trash. Returns how many went, the bytes freed and the
@@ -48,7 +64,8 @@ pub fn remove(found: &Found) -> (usize, u64, Option<String>) {
         }
     }
     let (mut n, mut freed, mut first_error) = (0, 0, None);
-    for part in found.parts.iter().filter(|p| p.selected) {
+    // Gone meanwhile (the user, the app's own updater): nothing left to do for it.
+    for part in found.parts.iter().filter(|p| p.selected && p.path.symlink_metadata().is_ok()) {
         match crate::to_trash(&part.path) {
             Ok(_) => {
                 n += 1;
@@ -73,7 +90,8 @@ fn existing(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
 /// The app's own files, the package tool that removes it instead, and whether only a system package manager can.
 #[cfg(target_os = "macos")]
 fn own_files(app: &Path) -> (Vec<PathBuf>, Remover, bool) {
-    (vec![app.to_path_buf()], None, false)
+    // The list may be older than the app: another program can delete it while the page is open.
+    (existing([app.to_path_buf()]), None, false)
 }
 
 #[cfg(target_os = "macos")]
@@ -84,10 +102,40 @@ fn bundle_id(app: &Path) -> Option<String> {
     (!id.is_empty() && !id.contains('/') && id != "." && id != "..").then_some(id)
 }
 
-/// The usual places in ~/Library, by bundle id and by app name.
+/// Another copy of the app with the same bundle id (found by Spotlight, or among the installed apps) or the same
+/// name in another app folder: test builds, "X Try.app", /Applications and ~/Applications. Its settings and data are
+/// the same files, so taking them as this copy's leftovers would wipe the other copy's.
+#[cfg(target_os = "macos")]
+fn shared_with(app: &Path) -> Option<PathBuf> {
+    let me = app.canonicalize().ok()?;
+    let id = bundle_id(app);
+    let mut copies: Vec<PathBuf> = crate::applock::app_dirs().iter().filter_map(|d| Some(d.join(app.file_name()?))).collect();
+    copies.extend(crate::applock::installed_apps());
+    if let Some(id) = id.as_deref().filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c))) {
+        let query = format!("kMDItemCFBundleIdentifier == '{id}'");
+        if let Ok(out) = std::process::Command::new("mdfind").arg(query).output() {
+            copies.extend(String::from_utf8_lossy(&out.stdout).lines().map(PathBuf::from));
+        }
+    }
+    copies.into_iter().find(|c| {
+        c.canonicalize().is_ok_and(|c| c != me) && (c.file_name() == app.file_name() || (id.is_some() && bundle_id(c) == id))
+    })
+}
+
+// shortcut: Linux and Windows don't look for a second copy; they rarely keep two installs of one app side by side.
+#[cfg(not(target_os = "macos"))]
+fn shared_with(_: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The usual places in ~/Library, by bundle id and by app name. Nothing for an app that is gone: macOS may still
+/// answer its bundle id from a cache, and the files could belong to another copy.
 #[cfg(target_os = "macos")]
 fn leftovers(app: &Path) -> Vec<PathBuf> {
     let Some(lib) = dirs::home_dir().map(|h| h.join("Library")) else { return Vec::new() };
+    if app.symlink_metadata().is_err() {
+        return Vec::new();
+    }
     let mut paths = Vec::new();
     if let Some(id) = bundle_id(app) {
         for rel in [
@@ -346,6 +394,18 @@ fn leftovers(_: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_part_gone_meanwhile_is_not_an_error() {
+        let gone = std::env::temp_dir().join(format!("deskmonk-gone-{}.app", std::process::id()));
+        let found = Found { parts: vec![Item { path: gone.clone(), size: 5, category: Category::Junk, group: 0, selected: true }], command: None, shared: None, system: false };
+        assert_eq!(remove(&found), (0, 0, None));
+        assert!(find(&gone).parts.is_empty(), "a vanished app has nothing to remove");
+        assert!(!removable(&gone));
+        if cfg!(target_os = "macos") && Path::new("/Applications/Safari.app").exists() {
+            assert!(!removable(Path::new("/Applications/Safari.app")), "the system's own Safari");
+        }
+    }
 
     #[test]
     fn windows_finds_the_programs_uninstaller() {

@@ -297,6 +297,19 @@ fn the_app_works() {
         h.step();
         h.step();
         assert!(h.state().installed.as_ref().is_some_and(|i| i.contains(&app)), "the app is listed");
+        // macOS: a second copy with the same bundle id ("Foo Beta") shares the settings, so only the app is offered.
+        if cfg!(target_os = "macos") {
+            let beta = home.join("Applications/Foo Beta.app");
+            fs::create_dir_all(beta.join("Contents")).unwrap();
+            fs::copy(app.join("Contents/Info.plist"), beta.join("Contents/Info.plist")).unwrap();
+            let ctx = h.ctx.clone();
+            h.state_mut().pick_uninstall(app.clone(), ctx);
+            until(&mut h, "finding the app's files next to a copy", |a| a.un_found.is_some());
+            let found = h.state().un_found.as_ref().unwrap();
+            assert_eq!(found.parts.iter().map(|p| p.path.clone()).collect::<Vec<_>>(), std::slice::from_ref(&app), "only the app, not the shared settings");
+            assert_eq!(found.shared.as_ref().and_then(|s| s.canonicalize().ok()), beta.canonicalize().ok());
+            fs::remove_dir_all(&beta).unwrap();
+        }
         let ctx = h.ctx.clone();
         h.state_mut().pick_uninstall(app.clone(), ctx);
         until(&mut h, "finding the app's files", |a| a.un_found.is_some());

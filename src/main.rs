@@ -2586,6 +2586,18 @@ impl App {
         if let Some(found) = self.un_scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.un_found = Some(found);
             self.un_scan = None;
+            // Deleted since the list was read: say so, and read the list again.
+            if let Some(app) = &self.un_app
+                && app.symlink_metadata().is_err()
+            {
+                let name = applock::name(app);
+                self.un_status = tf!(
+                    "{name} artık yüklü değil; yalnızca bıraktığı dosyalar kaldırılabilir.",
+                    "{name} is not installed any more; only the files it left can be removed.",
+                    "{name} ya no está instalada; solo se pueden quitar los archivos que dejó."
+                );
+                self.installed = None;
+            }
         }
         if let Some((n, freed, err)) = self.un_job.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.un_job = None;
@@ -2642,8 +2654,7 @@ impl App {
                 let mut shown = 0;
                 egui::ScrollArea::vertical().id_salt("uninstall_apps").max_height(520.0).auto_shrink([false, true]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    // macOS's own apps are on a read-only volume.
-                    for app in installed.iter().filter(|a| !a.starts_with("/System")) {
+                    for app in installed.iter().filter(|a| uninstall::removable(a)) {
                         let name = applock::name(app);
                         if !name.to_lowercase().contains(&needle) {
                             continue;
@@ -2673,6 +2684,7 @@ impl App {
                 self.un_found = None;
                 self.un_scan = None;
                 self.un_status.clear();
+                self.installed = None;
             }
             ui.add_space(8.0);
             let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -2707,6 +2719,14 @@ impl App {
                     "Bu uygulama bir sistem paketiyle geldi; onu paket yöneticinizle (Yazılım, apt, dnf…) kaldırın. deskMonk klasörlerinizde bıraktığı dosyaları kaldırır.",
                     "This app came with a system package; remove it with your package manager (Software, apt, dnf…). deskMonk removes the files it left in your folders.",
                     "Esta app vino con un paquete del sistema; quítela con su gestor de paquetes (Software, apt, dnf…). deskMonk quita los archivos que dejó en sus carpetas.",
+                )).small().color(muted));
+            }
+            if let Some(copy) = &found.shared {
+                ui.label(RichText::new(tf!(
+                    "Bu uygulamanın başka bir kopyası var ({}) ve aynı ayarları kullanıyor; onlar kalır, yalnızca bu kopya kaldırılır.",
+                    "Another copy of this app is installed ({}) and uses the same settings; they stay, only this copy goes.",
+                    "Hay otra copia de esta app instalada ({}) que usa los mismos ajustes; se quedan, solo se quita esta copia.",
+                    copy.display()
                 )).small().color(muted));
             }
             if let Some((shown, _)) = &found.command {
