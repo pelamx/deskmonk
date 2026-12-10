@@ -1,8 +1,8 @@
 {
   "linux-x86_64": {
-    "sha256": "e026c6026fc56bf90b51c0a3babece3ba3869bf7d5e1c56ff78c068a18c07203",
-    "url": "/downloads/update/deskMonk-0.5.16-linux-x86_64.tar.gz",
-    "version": "0.5.16"
+    "sha256": "81afcc797bf269b23ed87dc6b8211f1da856eb5fb3378637f2b252ab58db2639",
+    "url": "/downloads/update/deskMonk-0.5.20-linux-x86_64.tar.gz",
+    "version": "0.5.20"
   },
   "macos": {
     "sha256": "ac3ae3082aee5cfe195cad44ebd5fa665d4cd0b47effa5cf6264b17a6cea5b33",
