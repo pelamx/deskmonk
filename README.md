@@ -77,6 +77,12 @@ Linux'ta uygulamalar menüdeki `.desktop` kayıtlarıdır (Flatpak ve Snap dahil
 ya da masaüstünün (GNOME, KDE, uwsm, Flatpak) onu başlattığı systemd scope'undan tanınır; yalnızca kullanıcının kendi
 süreçleri durdurulur. Pencereyi küçültmek sorun değil, deskMonk kapatılırsa kilit kalkar. Kabuk betiğiyle açılan ve
 kendi scope'u olmayan uygulamalar tanınamaz, terminal uygulamaları listelenmez.
+**Sistem → Kaldırıcı** bir uygulamayı, kullanıcı klasörlerinde bıraktığı dosyalarla (ayarlar, önbellekler, kayıtlı durum)
+birlikte çöp kutusuna taşır. Artıklar yalnızca tam adla eşleşir, önek eşleşmesi yapılmaz: macOS'ta paket kimliği ya da
+uygulama adı (`~/Library`), Linux'ta başlatıcı kimliği, adı ya da programı (`~/.config`, `~/.cache`, `~/.local`),
+Windows'ta program klasörünün ya da dosyasının adı (`AppData`). Flatpak ve Snap uygulamaları kendi araçlarıyla, Windows
+uygulamaları kayıtlı kaldırıcılarıyla kaldırılır; Linux sistem paketleri paket yöneticisine bırakılır. Açık bir uygulama
+kaldırılmaz. Mac App Store sürümünde yoktur (sandbox başka uygulamalara dokunamaz).
 
 ## TUI
 

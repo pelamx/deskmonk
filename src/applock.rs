@@ -171,7 +171,7 @@ pub fn name(app: &Path) -> String {
 }
 
 /// Folders apps are installed in, most specific first.
-fn app_dirs() -> Vec<PathBuf> {
+pub(crate) fn app_dirs() -> Vec<PathBuf> {
     #[cfg(windows)]
     {
         // Each program folder once: in a 64-bit process ProgramFiles and ProgramW6432 are the same
@@ -200,6 +200,12 @@ fn app_dirs() -> Vec<PathBuf> {
         dirs.extend(dirs::home_dir().map(|h| h.join("Applications")));
         dirs
     }
+}
+
+/// Whether `app` (or a helper inside it) is running now.
+pub fn is_running(app: &Path) -> bool {
+    let running = matcher(app);
+    processes().iter().any(running)
 }
 
 /// Lockable apps in the usual app folders (and one folder deeper, e.g. /Applications/Adobe X/), sorted by name.
@@ -428,7 +434,7 @@ fn matcher(app: &Path) -> impl Fn(&Proc) -> bool + use<> {
 
 /// A value of the [Desktop Entry] group (unlocalized).
 #[cfg(target_os = "linux")]
-fn desktop_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn desktop_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut in_entry = false;
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
@@ -464,7 +470,7 @@ fn exec_args(text: &str) -> Vec<String> {
 /// The program the launcher runs, resolved through PATH and symlinks; None for a generic launcher
 /// (flatpak, snap, a shell or interpreter), whose path every other app started that way shares.
 #[cfg(target_os = "linux")]
-fn exe_of(text: &str) -> Option<PathBuf> {
+pub(crate) fn exe_of(text: &str) -> Option<PathBuf> {
     let args = exec_args(text);
     let program = args.iter().find(|a| !(*a == "env" || a.ends_with("/env") || (a.contains('=') && !a.starts_with('/'))))?;
     let path = if program.contains('/') {

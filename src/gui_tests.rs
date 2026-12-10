@@ -271,6 +271,52 @@ fn the_app_works() {
     h.state_mut().vault_target = None;
     h.state_mut().vault_done = None;
 
+    // Uninstaller: the app and the files named after it go to the Trash; a look-alike's files stay.
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        let (app, gone, kept) = if cfg!(target_os = "macos") {
+            let app = home.join("Applications/Foo.app");
+            fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            fs::write(app.join("Contents/MacOS/Foo"), "").unwrap();
+            fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.foo</string><key>CFBundleExecutable</key><string>Foo</string></dict></plist>"#).unwrap();
+            let gone = [write(&home, "Library/Preferences/com.example.foo.plist", b'g'), write(&home, "Library/Application Support/Foo/db", b'g'), write(&home, "Library/Caches/com.example.foo/c", b'g')];
+            let kept = [write(&home, "Library/Preferences/com.example.foo.helper.plist", b'k'), write(&home, "Library/Application Support/Foobar/db", b'k')];
+            (app, gone.into_iter().map(|p| p.parent().unwrap().to_path_buf()).collect::<Vec<_>>(), kept)
+        } else {
+            let exe = write(&home, "Apps/foo.AppImage", b'x');
+            let app = home.join(".local/share/applications/foo.desktop");
+            fs::create_dir_all(app.parent().unwrap()).unwrap();
+            fs::write(&app, format!("[Desktop Entry]\nType=Application\nName=Foo\nExec={} %U\n", exe.display())).unwrap();
+            let gone = [write(&home, ".config/foo/settings", b'g'), write(&home, ".cache/Foo/c", b'g')];
+            let kept = [write(&home, ".config/foobar/settings", b'k'), write(&home, ".local/share/fonts/f.ttf", b'k')];
+            (app, vec![exe, gone[0].parent().unwrap().to_path_buf(), gone[1].parent().unwrap().to_path_buf()], kept)
+        };
+        // The Preferences file is the item itself, not its folder.
+        let gone: Vec<PathBuf> = gone.into_iter().map(|p| if p.ends_with("Preferences") { p.join("com.example.foo.plist") } else { p }).collect();
+        h.state_mut().page = Page::Uninstall;
+        h.step();
+        h.step();
+        assert!(h.state().installed.as_ref().is_some_and(|i| i.contains(&app)), "the app is listed");
+        let ctx = h.ctx.clone();
+        h.state_mut().pick_uninstall(app.clone(), ctx);
+        until(&mut h, "finding the app's files", |a| a.un_found.is_some());
+        let mut found: Vec<PathBuf> = h.state().un_found.as_ref().unwrap().parts.iter().map(|p| p.path.clone()).collect();
+        let mut want = gone.clone();
+        want.push(app.clone());
+        found.sort();
+        want.sort();
+        assert_eq!(found, want, "the app and exactly its own leftovers");
+        click(&mut h, "🗑  Move to Trash");
+        until(&mut h, "uninstalling", |a| a.un_job.is_none() && a.un_app.is_none());
+        assert!(h.state().un_status.starts_with("✔ Foo uninstalled"), "status: {}", h.state().un_status);
+        for p in want {
+            assert!(p.symlink_metadata().is_err(), "{} should be gone", p.display());
+        }
+        for p in kept {
+            assert!(p.exists(), "{} should stay", p.display());
+        }
+    }
+
     assert!(h.query_all_by_label(concat!("v", env!("CARGO_PKG_VERSION"))).next().is_some(), "the version is on screen");
 
     // An update shows at once while it downloads, then offers the restart, in a dialog and in the top bar.
@@ -300,7 +346,7 @@ fn the_app_works() {
     assert!(!h.state().quitting);
 
     // Every page opens and draws, in every language.
-    for page in [Page::Monk, Page::Hardware, Page::Map, Page::Lock, Page::Vault, Page::License, Page::Clean] {
+    for page in [Page::Monk, Page::Hardware, Page::Map, Page::Lock, Page::Uninstall, Page::Vault, Page::License, Page::Clean] {
         h.state_mut().page = page;
         for lang in [Lang::Tr, Lang::Es, Lang::En] {
             i18n::set(lang);

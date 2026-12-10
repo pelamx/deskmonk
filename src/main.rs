@@ -9,6 +9,7 @@ use deskmonk::hardware::{self, Component};
 use deskmonk::scan::{Category, Item, Phase, human_size};
 use deskmonk::telemetry::{self, Telemetry};
 use deskmonk::plan::{self, Plan};
+use deskmonk::uninstall;
 use deskmonk::update;
 use deskmonk::vault;
 use eframe::egui::{
@@ -535,6 +536,7 @@ enum Page {
     Hardware,
     Map,
     Lock,
+    Uninstall,
     Vault,
     License,
 }
@@ -617,6 +619,13 @@ struct App {
     vaults: Vec<PathBuf>,
     /// The password pop-up for opening a vault from the list is shown.
     vault_prompt: bool,
+    /// Uninstaller: the app picked, the lookup of its files, what it found (ticks included), the running removal
+    /// (items moved, bytes freed, first error) and the outcome line.
+    un_app: Option<PathBuf>,
+    un_scan: Option<Receiver<uninstall::Found>>,
+    un_found: Option<uninstall::Found>,
+    un_job: Option<Receiver<(usize, u64, Option<String>)>>,
+    un_status: String,
     plan: Plan,
     pro_open: bool,
     /// When a checkout was opened: the license is re-checked every few seconds until Pro arrives.
@@ -698,6 +707,11 @@ impl Default for App {
             vault_done: None,
             vaults: vault::list(),
             vault_prompt: false,
+            un_app: None,
+            un_scan: None,
+            un_found: None,
+            un_job: None,
+            un_status: String::new(),
             plan: Plan::load(),
             pro_open: false,
             pro_waiting: None,
@@ -871,6 +885,13 @@ impl App {
             self.page = Page::Map;
             if self.map.is_none() && self.map_scan.is_none() {
                 self.start_map(ui.ctx().clone());
+            }
+        }
+        // Not in the sandbox: it may not touch other apps or their files.
+        if !APPSTORE {
+            let sub = t("Uygulama ve artıkları", "Apps and their leftovers", "Apps y sus restos");
+            if nav_item(ui, self.page == Page::Uninstall, "📤", t("Kaldırıcı", "Uninstaller", "Desinstalador"), 0, sub).clicked() {
+                self.page = Page::Uninstall;
             }
         }
         // Also in a second window, which leaves enforcing the locks to the first.
@@ -2521,7 +2542,7 @@ impl App {
                         shown += 1;
                         let folder = app.parent().unwrap_or(app).display().to_string();
                         let icon = self.icons.get(ui.ctx(), app);
-                        if app_row(ui, icon, &name, &folder, self.lock.apps.contains(app)).clicked() {
+                        if app_row(ui, icon, &name, &folder, Some(self.lock.apps.contains(app))).clicked() {
                             toggle = Some(app.clone());
                         }
                     }
@@ -2558,6 +2579,191 @@ impl App {
             }
         }
         self.unlock_modal(ui);
+    }
+
+    fn uninstall_view(&mut self, ui: &mut Ui) {
+        let (_, _, _, muted) = palette(ui.visuals().dark_mode);
+        if let Some(found) = self.un_scan.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.un_found = Some(found);
+            self.un_scan = None;
+        }
+        if let Some((n, freed, err)) = self.un_job.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.un_job = None;
+            self.installed = None;
+            match err {
+                // Look again: what did go is gone from the list, what is left can be tried again.
+                Some(e) => {
+                    self.un_status = tf!(
+                        "{FAILED} Tamamı kaldırılamadı ({n} öğe gitti): {e}",
+                        "{FAILED} Not everything could be removed ({n} items went): {e}",
+                        "{FAILED} No se pudo quitar todo ({n} elementos se fueron): {e}"
+                    );
+                    if let Some(app) = self.un_app.clone() {
+                        self.pick_uninstall(app, ui.ctx().clone());
+                    }
+                }
+                None => {
+                    let name = self.un_app.take().map(|a| applock::name(&a)).unwrap_or_default();
+                    self.un_found = None;
+                    self.telemetry.used("gui", "uninstall", "");
+                    self.un_status = tf!(
+                        "✔ {name} kaldırıldı: {n} öğe çöp kutusuna taşındı, {} yer açıldı",
+                        "✔ {name} uninstalled: {n} items moved to the Trash, {} freed",
+                        "✔ {name} desinstalada: {n} elementos movidos a la papelera, {} liberados",
+                        human_size(freed)
+                    );
+                }
+            }
+        }
+        ui.label(RichText::new(t("📤  Kaldırıcı", "📤  Uninstaller", "📤  Desinstalador")).size(20.0).strong());
+        ui.label(RichText::new(t(
+            "Bir uygulamayı, klasörlerinizde bıraktığı ayarlar, önbellekler ve diğer dosyalarla birlikte kaldırır. Hepsi çöp kutusuna gider.",
+            "Removes an app together with the settings, caches and other files it left in your folders. Everything goes to the Trash.",
+            "Quita una app junto con los ajustes, cachés y otros archivos que dejó en sus carpetas. Todo va a la papelera.",
+        )).color(muted));
+        ui.add_space(14.0);
+        if !self.un_status.is_empty() {
+            ui.label(RichText::new(&self.un_status).color(if self.un_status.starts_with(FAILED) { DANGER } else { ACCENT }));
+            ui.add_space(8.0);
+        }
+        let Some(app) = self.un_app.clone() else {
+            let mut pick = None;
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(t("Yüklü uygulamalar", "Installed apps", "Apps instaladas")).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.app_filter).hint_text(t("🔍  Uygulama ara", "🔍  Search apps", "🔍  Buscar apps")).desired_width(220.0));
+                    });
+                });
+                ui.add_space(6.0);
+                let installed = self.installed.get_or_insert_with(applock::installed_apps);
+                let needle = self.app_filter.to_lowercase();
+                let mut shown = 0;
+                egui::ScrollArea::vertical().id_salt("uninstall_apps").max_height(520.0).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // macOS's own apps are on a read-only volume.
+                    for app in installed.iter().filter(|a| !a.starts_with("/System")) {
+                        let name = applock::name(app);
+                        if !name.to_lowercase().contains(&needle) {
+                            continue;
+                        }
+                        shown += 1;
+                        let folder = app.parent().unwrap_or(app).display().to_string();
+                        let icon = self.icons.get(ui.ctx(), app);
+                        if app_row(ui, icon, &name, &folder, None).clicked() {
+                            pick = Some(app.clone());
+                        }
+                    }
+                    if shown == 0 {
+                        ui.label(RichText::new(t("Uygulama bulunamadı.", "No apps found.", "No se encontraron apps.")).color(muted));
+                    }
+                });
+            });
+            if let Some(app) = pick {
+                self.un_status.clear();
+                self.pick_uninstall(app, ui.ctx().clone());
+            }
+            return;
+        };
+        let name = applock::name(&app);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(self.un_job.is_none(), egui::Button::new(t("← Tüm uygulamalar", "← All apps", "← Todas las apps"))).clicked() {
+                self.un_app = None;
+                self.un_found = None;
+                self.un_scan = None;
+                self.un_status.clear();
+            }
+            ui.add_space(8.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+            paint_icon(ui, rect, self.icons.get(ui.ctx(), &app), &name);
+            ui.label(RichText::new(&name).size(17.0).strong());
+        });
+        ui.add_space(10.0);
+        if self.un_job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t("Kaldırılıyor…", "Removing…", "Quitando…"));
+            });
+            return;
+        }
+        let Some(found) = &mut self.un_found else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(t("Uygulamanın dosyaları aranıyor…", "Looking for the app's files…", "Buscando los archivos de la app…"));
+            });
+            return;
+        };
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if found.system && cfg!(windows) {
+                ui.label(RichText::new(t(
+                    "Windows'ta bu uygulamanın kayıtlı bir kaldırıcısı yok ve klasörü yönetici izni istiyor. deskMonk klasörlerinizde bıraktığı dosyaları kaldırır.",
+                    "Windows has no uninstaller registered for this app, and its folder needs administrator rights. deskMonk removes the files it left in your folders.",
+                    "Windows no tiene un desinstalador registrado para esta app y su carpeta requiere permisos de administrador. deskMonk quita los archivos que dejó en sus carpetas.",
+                )).small().color(muted));
+            } else if found.system {
+                ui.label(RichText::new(t(
+                    "Bu uygulama bir sistem paketiyle geldi; onu paket yöneticinizle (Yazılım, apt, dnf…) kaldırın. deskMonk klasörlerinizde bıraktığı dosyaları kaldırır.",
+                    "This app came with a system package; remove it with your package manager (Software, apt, dnf…). deskMonk removes the files it left in your folders.",
+                    "Esta app vino con un paquete del sistema; quítela con su gestor de paquetes (Software, apt, dnf…). deskMonk quita los archivos que dejó en sus carpetas.",
+                )).small().color(muted));
+            }
+            if let Some((shown, _)) = &found.command {
+                ui.label(RichText::new(tf!("Uygulamayı kaldıran komut: {}", "The app is removed with: {}", "La app se quita con: {}", shown)).small().color(muted));
+            }
+            if found.parts.is_empty() {
+                ui.label(RichText::new(t("Kaldırılacak dosya bulunamadı.", "No files found to remove.", "No se encontraron archivos para quitar.")).color(muted));
+            }
+            egui::ScrollArea::vertical().id_salt("uninstall_parts").max_height(420.0).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, part) in found.parts.iter_mut().enumerate() {
+                    item_row(ui, part, i, false);
+                }
+            });
+        });
+        let (n, size) = found.parts.iter().filter(|p| p.selected).fold((0, 0), |(n, s), p| (n + 1, s + p.size));
+        let can = n > 0 || found.command.is_some();
+        ui.add_space(10.0);
+        let mut remove = false;
+        ui.horizontal(|ui| {
+            let text = RichText::new(t("🗑  Çöp kutusuna taşı", "🗑  Move to Trash", "🗑  Mover a la papelera")).strong().size(15.0).color(Color32::WHITE);
+            remove = ui.add_enabled(can, egui::Button::new(text).fill(DANGER).min_size(vec2(190.0, 40.0)).corner_radius(10)).clicked();
+            ui.add_space(8.0);
+            ui.label(RichText::new(tf!("{n} öğe · {}", "{n} items · {}", "{n} elementos · {}", human_size(size))).strong());
+        });
+        ui.label(RichText::new(t(
+            "Uygulama açıksa önce kapatın. Gerekirse hepsini çöp kutusundan geri alabilirsiniz.",
+            "Quit the app first if it is open. You can take everything back from the Trash if needed.",
+            "Si la app está abierta, ciérrela primero. Si hace falta, puede recuperarlo todo de la papelera.",
+        )).small().color(muted));
+        if remove {
+            if applock::is_running(&app) {
+                self.un_status = tf!("{FAILED} Önce {name} uygulamasını kapatın", "{FAILED} Quit {name} first", "{FAILED} Cierre {name} primero");
+            } else if let Some(found) = self.un_found.take() {
+                self.un_status.clear();
+                let (tx, rx) = channel();
+                let ctx = ui.ctx().clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(uninstall::remove(&found));
+                    ctx.request_repaint();
+                });
+                self.un_job = Some(rx);
+            }
+        }
+    }
+
+    /// Opens an app in the uninstaller and looks up its files in the background.
+    fn pick_uninstall(&mut self, app: PathBuf, ctx: egui::Context) {
+        let (tx, rx) = channel();
+        let target = app.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(uninstall::find(&target));
+            ctx.request_repaint();
+        });
+        self.un_app = Some(app);
+        self.un_found = None;
+        self.un_scan = Some(rx);
     }
 
     fn save_lock(&mut self) {
@@ -2951,7 +3157,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
 
-        if self.page != Page::Lock {
+        if !matches!(self.page, Page::Lock | Page::Uninstall) {
             // Re-read the installed apps on the next visit.
             self.installed = None;
         }
@@ -3104,6 +3310,9 @@ impl eframe::App for App {
                     }
                     Page::Lock => {
                         egui::ScrollArea::vertical().id_salt("lock_page").auto_shrink(false).show(ui, |ui| self.lock_view(ui));
+                    }
+                    Page::Uninstall => {
+                        egui::ScrollArea::vertical().id_salt("uninstall_page").auto_shrink(false).show(ui, |ui| self.uninstall_view(ui));
                     }
                     Page::License => {
                         egui::ScrollArea::vertical().id_salt("license_page").auto_shrink(false).show(ui, |ui| self.license_view(ui));
@@ -3636,8 +3845,9 @@ fn app_tile(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str) -> egui::Res
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// One installed app with an on/off switch; the whole row toggles.
-fn app_row(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, folder: &str, on: bool) -> egui::Response {
+/// One installed app with an on/off switch (None: none, the row opens the app); the whole row toggles.
+fn app_row(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, folder: &str, switch: Option<bool>) -> egui::Response {
+    let on = switch == Some(true);
     let (_, _, _, muted) = palette(ui.visuals().dark_mode);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
     let p = ui.painter();
@@ -3655,6 +3865,10 @@ fn app_row(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, folder: &str,
     p.galley(rect.min + vec2(54.0, 7.0), galley, Color32::WHITE);
     let galley = single_line(ui, folder.to_string(), FontId::proportional(11.5), muted, text_w);
     p.galley(rect.min + vec2(54.0, 27.0), galley, muted);
+    if switch.is_none() {
+        p.text(rect.right_center() - vec2(20.0, 0.0), Align2::CENTER_CENTER, "›", FontId::proportional(22.0), muted);
+        return resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     let t = ui.ctx().animate_bool_responsive(resp.id, on);
     let track = Rect::from_center_size(rect.right_center() - vec2(34.0, 0.0), vec2(42.0, 24.0));
     p.rect_filled(track, 12.0, ui.visuals().widgets.inactive.weak_bg_fill.lerp_to_gamma(ACCENT, t));
