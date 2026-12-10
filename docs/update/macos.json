@@ -1,9 +1,9 @@
 {
   "macos": {
-    "download": "/downloads/deskMonk-0.5.22-macos.dmg",
-    "sha256": "21e2fc2f431523eabb491151e2fcc843d5e2254e9ef9f2d12f14eecdcc03f0f7",
-    "size": 17757244,
-    "url": "/downloads/deskMonk-0.5.22-macos.dmg",
-    "version": "0.5.22"
+    "download": "/downloads/deskMonk-0.5.23-macos.dmg",
+    "sha256": "3c99ac3b6229555194cd7c9dee45a09fc23da8845f0b997653f95af5b6bffb28",
+    "size": 17763770,
+    "url": "/downloads/deskMonk-0.5.23-macos.dmg",
+    "version": "0.5.23"
   }
 }
