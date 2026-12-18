@@ -102,7 +102,7 @@ pub fn remove(found: &Found) -> (usize, u64, Option<String>) {
 }
 
 fn size(path: &Path) -> u64 {
-    walkdir::WalkDir::new(path).into_iter().flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum()
+    crate::scan::dir_size(path)
 }
 
 fn existing(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {

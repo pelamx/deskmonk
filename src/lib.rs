@@ -1,4 +1,7 @@
+pub mod activity;
 pub mod applock;
+pub mod care;
+pub mod startup;
 pub mod diskmap;
 pub mod focus;
 pub mod hardware;
@@ -30,8 +33,16 @@ pub fn disk_space(dir: &Path) -> Option<(u64, u64)> {
         .then(|| (stat.f_blocks as u64 * stat.f_frsize as u64, stat.f_bavail as u64 * stat.f_frsize as u64))
 }
 
-// shortcut: Windows has no statvfs; GetDiskFreeSpaceExW (windows-sys) would fill this in when needed.
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn disk_space(dir: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    let (mut free, mut total) = (0u64, 0u64);
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    (ok != 0).then_some((total, free))
+}
+
+#[cfg(not(any(unix, windows)))]
 pub fn disk_space(_: &Path) -> Option<(u64, u64)> {
     None
 }
@@ -112,7 +123,8 @@ impl Undo {
 /// .log, .part …) too: in the user's folders such a file may be their only backup.
 pub fn is_permanent(item: &Item, permanent: bool) -> bool {
     static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
-    permanent || scan::is_in_trash(&item.path) || ROOTS.get_or_init(scan::junk_roots).iter().any(|r| item.path.starts_with(r))
+    // Developer caches and stale build folders are rebuilt too.
+    permanent || item.category == scan::Category::Dev || scan::is_in_trash(&item.path) || ROOTS.get_or_init(scan::junk_roots).iter().any(|r| item.path.starts_with(r))
 }
 
 impl Deletion {
@@ -240,16 +252,17 @@ pub fn keep_selection(old: &[Item], new: &mut [Item]) {
 /// duplicate sits with its group again, then takes off duplicates left with no other copy and returns those.
 fn return_to_list(items: &mut Vec<Item>, back: Vec<Item>) -> Vec<Item> {
     items.extend(back);
-    // The scan's order: junk, then duplicates by group with the kept copy first, then the rest biggest first.
+    // The scan's order: junk, then groups with the kept copy (the biggest, else the first by path) first, then the
+    // rest biggest first.
     let rank = |i: &Item| match i.category {
         scan::Category::Junk => 0,
-        scan::Category::Duplicate => 1,
+        c if c.grouped() => 1,
         _ => 2,
     };
     items.sort_by(|a, b| {
-        rank(a).cmp(&rank(b)).then_with(|| match a.category {
-            scan::Category::Duplicate => (a.group, &a.path).cmp(&(b.group, &b.path)),
-            _ => b.size.cmp(&a.size),
+        rank(a).cmp(&rank(b)).then_with(|| match a.category.grouped() {
+            true => (a.group, std::cmp::Reverse(a.size), &a.path).cmp(&(b.group, std::cmp::Reverse(b.size), &b.path)),
+            false => b.size.cmp(&a.size),
         })
     });
     drop_lone_copies(items)
@@ -258,13 +271,13 @@ fn return_to_list(items: &mut Vec<Item>, back: Vec<Item>) -> Vec<Item> {
 /// Takes duplicates whose copies are all gone off the list: the one left isn't a duplicate any more.
 fn drop_lone_copies(items: &mut Vec<Item>) -> Vec<Item> {
     let mut members = std::collections::HashMap::new();
-    for item in items.iter().filter(|i| i.category == scan::Category::Duplicate) {
+    for item in items.iter().filter(|i| i.category.grouped()) {
         *members.entry(item.group).or_insert(0) += 1;
     }
     let lone;
     (*items, lone) = std::mem::take(items)
         .into_iter()
-        .partition(|i| i.category != scan::Category::Duplicate || members[&i.group] > 1);
+        .partition(|i| !i.category.grouped() || members[&i.group] > 1);
     lone
 }
 
@@ -275,7 +288,7 @@ pub fn removable(items: &[Item], cat: Option<scan::Category>) -> (usize, u64) {
     items
         .iter()
         .filter(|i| cat.is_none_or(|c| i.category == c))
-        .filter(|i| i.category != scan::Category::Duplicate || !kept.insert(i.group))
+        .filter(|i| !i.category.grouped() || !kept.insert(i.group))
         .fold((0, 0), |(n, s), i| (n + 1, s + i.size))
 }
 
@@ -285,7 +298,7 @@ pub fn set_selection(items: &mut [Item], cat: Option<scan::Category>, on: bool) 
     let mut kept = std::collections::HashSet::new();
     let mut ticked = 0;
     for item in items.iter_mut().filter(|i| cat.is_none_or(|c| i.category == c)) {
-        let first_copy = item.category == scan::Category::Duplicate && kept.insert(item.group);
+        let first_copy = item.category.grouped() && kept.insert(item.group);
         item.selected = on && !first_copy;
         ticked += item.selected as usize;
     }
@@ -348,6 +361,22 @@ pub fn config_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
+/// The weekly cleaning: every cache and the Trash, removed as Clean removes them, biggest first up to `limit` bytes
+/// (the free plan's allowance left today; None = no limit). Returns the bytes freed.
+pub fn clean_caches(limit: Option<u64>) -> u64 {
+    let places = scan::Places::system();
+    let roots: Vec<&Path> = places.junk.iter().filter(|r| r.is_dir()).map(PathBuf::as_path).collect();
+    let mut items = scan::scan(&roots, &places, &AtomicUsize::new(0), |_, _| {});
+    items.retain(|i| i.category == scan::Category::Junk);
+    items.sort_by_key(|i| std::cmp::Reverse(i.size));
+    let mut budget = limit.unwrap_or(u64::MAX);
+    for item in &mut items {
+        item.selected = item.size <= budget;
+        budget -= if item.selected { item.size } else { 0 };
+    }
+    Deletion::start(&mut items, false, || {}).rx.recv().map_or(0, |done| done.freed)
+}
+
 /// Default scan roots: the given folder plus the Downloads folder (for "old downloads").
 /// See [`scan::scan`] for `on_partial`.
 pub fn scan_default(
@@ -360,7 +389,7 @@ pub fn scan_default(
     roots.extend(places.downloads.as_deref());
     // A whole-home scan also takes the caches kept outside the home folder (macOS's /var/folders/…/C).
     if dirs::home_dir().is_some_and(|h| h.starts_with(root)) {
-        roots.extend(places.junk.iter().filter(|j| !j.starts_with(root)).map(PathBuf::as_path));
+        roots.extend(places.junk.iter().chain(&places.dev).chain(&places.backups).filter(|j| !j.starts_with(root) && j.is_dir()).map(PathBuf::as_path));
     }
     scan::scan(&roots, &places, progress, &mut on_partial)
 }

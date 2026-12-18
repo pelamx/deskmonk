@@ -1,5 +1,6 @@
 //! Terminal UI for servers / cloud machines: `deskmonk-tui [FOLDER]` (default: home).
 //! `deskmonk-tui --key KEY` turns Pro on where the desktop app can't run.
+//! `deskmonk-tui --clean [--yes] [FOLDER]` cleans without the UI, for cron and scripts (see [`clean_headless`]).
 
 use deskmonk::i18n::{self, Lang, t};
 use deskmonk::plan::{self, Plan};
@@ -52,6 +53,9 @@ struct App {
 fn main() -> io::Result<()> {
     i18n::init();
     let arg = std::env::args().nth(1);
+    if arg.as_deref() == Some("--clean") {
+        std::process::exit(clean_headless(&std::env::args().skip(2).collect::<Vec<_>>()));
+    }
     if arg.as_deref() == Some("--key") {
         activate(std::env::args().nth(2).unwrap_or_default().trim());
     }
@@ -104,6 +108,54 @@ fn main() -> io::Result<()> {
     app.start_scan();
     app.send_opened();
     ratatui::run(|t| app.run(t))
+}
+
+/// Lists the caches, junk and developer files Clean ticks by itself (the safe, rebuildable kind) and, with --yes,
+/// removes them. Respects the free plan's daily allowance. Returns the exit code.
+fn clean_headless(args: &[String]) -> i32 {
+    let yes = args.iter().any(|a| a == "--yes");
+    let root = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from).or_else(dirs::home_dir).unwrap_or_default();
+    if !root.is_dir() {
+        let root = root.display();
+        eprintln!("{}", tf!("Klasör bulunamadı: {root}", "Folder not found: {root}", "Carpeta no encontrada: {root}"));
+        return 1;
+    }
+    let mut items = deskmonk::scan_default(&root, &AtomicUsize::new(0), |_, _| {});
+    items.retain(|i| i.selected && matches!(i.category, Category::Junk | Category::Dev));
+    items.sort_by_key(|i| std::cmp::Reverse(i.size));
+    let mut plan = Plan::load();
+    if let Some(left) = plan.clean_left() {
+        let mut budget = left;
+        let before = items.len();
+        items.retain(|i| i.size <= budget && { budget -= i.size; true });
+        if items.len() < before {
+            eprintln!("{}", tf!("Ücretsiz plan bugün {} daha temizleyebilir; Pro ile sınır yok.", "The free plan can clean {} more today; Pro has no limit.", "El plan gratuito puede limpiar {} más hoy; Pro no tiene límite.", human_size(left)));
+        }
+    }
+    for i in &items {
+        println!("{:>10}  {}", human_size(i.size), i.path.display());
+    }
+    let total: u64 = items.iter().map(|i| i.size).sum();
+    if !yes {
+        println!("{}", tf!("{} açılabilir. Temizlemek için --yes ile tekrar çalıştırın.", "{} can be freed. Run again with --yes to clean.", "Se pueden liberar {}. Vuelva a ejecutar con --yes para limpiar.", human_size(total)));
+        return 0;
+    }
+    let count = items.len();
+    let deletion = deskmonk::Deletion::start(&mut items, false, || {});
+    let done = loop {
+        if let Some(done) = deletion.poll() {
+            break done;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    plan.record_clean(done.freed);
+    deskmonk::care::Care::load().add_freed(done.freed);
+    Telemetry::load().clean_done("tui", count - done.failed.len(), done.freed);
+    println!("{}", tf!("✔ {} yer açıldı", "✔ {} freed", "✔ {} liberados", human_size(done.freed)));
+    if let Some(err) = done.first_error {
+        eprintln!("⚠ {err}");
+    }
+    0
 }
 
 impl App {
@@ -382,13 +434,19 @@ impl App {
             header,
         );
 
-        let titles = Category::ALL.map(|cat| {
-            let (n, size) = deskmonk::removable(&self.items, Some(cat));
-            format!("{} ({n}, {})", cat.label(), human_size(size))
-        });
+        // Ten categories don't fit a terminal's width: empty ones are left out, except the one open.
+        let shown: Vec<(usize, String)> = Category::ALL
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &cat)| {
+                let (n, size) = deskmonk::removable(&self.items, Some(cat));
+                (n > 0 || i == self.tab).then(|| (i, format!("{} ({n}, {})", cat.label(), human_size(size))))
+            })
+            .collect();
+        let selected = shown.iter().position(|(i, _)| *i == self.tab).unwrap_or(0);
         f.render_widget(
-            Tabs::new(titles)
-                .select(self.tab)
+            Tabs::new(shown.into_iter().map(|(_, title)| title))
+                .select(selected)
                 .highlight_style(Style::new().reversed()),
             tabs,
         );

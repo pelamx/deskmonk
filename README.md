@@ -19,12 +19,30 @@ Silmeden önce ne kadar alan kazanılacağını gösterir. macOS, Linux ve Windo
   `.DS_Store`, `Thumbs.db` ve `desktop.ini` dosyaları da bu kategoriye girer.
 - **Eski indirmeler**: İndirilenler klasöründe 90 günden eski dosyalar.
 - **Büyük dosyalar**: 500 MB ve üzeri.
+- **Benzer fotoğraflar**: birbirine benzeyen JPEG/PNG'ler (dHash, en fazla 5 bit fark; seri çekimler, düzenlenmiş/küçültülmüş
+  kopyalar). Kopyalar gibi gruplanır, her grubun en büyüğü korunur, hiçbiri kendiliğinden seçilmez. Tarama başına en fazla 3000 fotoğraf.
+- **Geliştirici dosyaları**: Xcode DerivedData ve DeviceSupport, CoreSimulator önbelleği, Gradle, Maven, Cargo, NuGet ve Go
+  önbellekleri; ayrıca 90 günden uzun süredir dokunulmamış projelerin `node_modules` ve (CACHEDIR.TAG'li) Rust `target` klasörleri.
+  Hepsi yeniden oluşturulur, bu yüzden kalıcı silinir.
+- **Eski ekran görüntüleri**: kullanıcı klasörlerinde 30 günden eski ekran görüntüleri (adından ya da "Screenshots" klasöründen tanınır).
+- **Telefon yedekleri**: Finder/iTunes'un iPhone ve iPad yedekleri (macOS ve Windows); cihaz adı ve tarihiyle listelenir, seçilmez.
+- **Boş klasörler**: kullanıcı klasörlerindeki boş klasörler ve hedefi kalmamış kısayollar.
 
 Her dosya tek bir kategoride listelenir, yani boyutlar iki kez sayılmaz. Sembolik linkler takip edilmez.
 `.git` ve `node_modules` klasörlerine hiç girilmez. Silme işlemi arka planda çalışır ve arayüz donmaz.
 Önbellekler ve çöp kutusu kalıcı silinir, çünkü çöpe taşımak yer açmaz. Geri kalan her şey (adından gereksiz sayılan
 `.bak .old .log …` dosyaları, kopyalar, eski indirmeler, büyük dosyalar) geri alınabilsin diye çöp kutusuna taşınır. Salt okunur klasörler de silinir.
 TUI'de `d` aynı kuralla temizler, `D` her şeyi kalıcı siler (sunucularda çöp kutusu yer açmaz).
+
+**Sistem → Açılış öğeleri** girişte başlayan programları açıp kapatır (Linux autostart, macOS launch agent'ları, Windows Run
+ve Başlangıç klasörü; sistemin kendi ayarıyla aynı yoldan, oradan da geri alınabilir). **Sistem → Etkinlik** en çok işlemci ve
+bellek kullanan programları gösterir. Donanım ekranı disk sağlığını (S.M.A.R.T.) ve günlük pil sağlığı geçmişini de gösterir.
+Kenar çubuğunun altındaki ayarlar: önbellekleri ve çöpü haftada bir boşaltma, disk %90 dolunca uyarı (varsayılan açık).
+Monk modu odak dakikalarını ve gün serisini tutar; istenirse 20 dakikada bir göz molası hatırlatır.
+
+```sh
+deskmonk-tui --clean [--yes] [KLASÖR]   # cron için: kendiliğinden seçilen önbellek, gereksiz ve geliştirici dosyalarını listeler; --yes temizler
+```
 
 ## İndirme
 

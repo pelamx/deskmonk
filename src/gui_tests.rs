@@ -223,6 +223,18 @@ fn the_app_works() {
     assert!(h.state().monk.phase != focus::Phase::Idle, "the timer runs");
     click(&mut h, "Reset");
     assert!(h.state().monk.phase == focus::Phase::Idle, "Reset stops it");
+    click(&mut h, "Remind me to rest my eyes every 20 minutes (20-20-20)");
+    assert!(care::Care::load().eye_rest, "the eye-rest switch is saved");
+    // The settings sit at the sidebar's bottom, below a 900 px window's fold.
+    h.set_size(vec2(1080.0, 1600.0));
+    h.step();
+    click(&mut h, "Warn me when the disk is almost full");
+    assert!(!care::Care::load().low_disk_alert, "the disk warning (on by default) is switched off and saved");
+    h.set_size(vec2(1080.0, 900.0));
+
+    // Activity: lists what runs on this computer, with deskMonk's own test among it.
+    h.state_mut().page = Page::Activity;
+    until(&mut h, "activity", |a| a.activity.as_ref().is_some_and(|l| !l.is_empty()));
 
     // Vault: a bad password is refused, then encrypt and open again, byte for byte.
     let secret = home.join("Documents/secret.txt");
@@ -376,7 +388,7 @@ fn the_app_works() {
     assert!(!h.state().quitting);
 
     // Every page opens and draws, in every language.
-    for page in [Page::Monk, Page::Hardware, Page::Map, Page::Lock, Page::Uninstall, Page::Vault, Page::License, Page::Clean] {
+    for page in [Page::Monk, Page::Hardware, Page::Map, Page::Lock, Page::Uninstall, Page::Vault, Page::Startup, Page::Activity, Page::License, Page::Clean] {
         h.state_mut().page = page;
         for lang in [Lang::Tr, Lang::Es, Lang::En] {
             i18n::set(lang);

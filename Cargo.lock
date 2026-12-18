@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "deskmonk"
-version = "0.5.23"
+version = "0.5.24"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -2226,6 +2226,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

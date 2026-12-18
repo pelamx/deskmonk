@@ -439,8 +439,162 @@ fn percent(part: Option<f64>, whole: Option<f64>) -> Option<f64> {
     }
 }
 
+/// Battery health: what a full charge holds now, in percent of what it held new. None without a battery.
+pub fn battery_health() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        let text = run("ioreg", &["-rn", "AppleSmartBattery"]);
+        // Apple silicon reports MaxCapacity as a percentage; the raw mAh value is AppleRawMaxCapacity.
+        let full = ioreg_num(&text, "AppleRawMaxCapacity").or_else(|| ioreg_num(&text, "MaxCapacity"))?;
+        health_pct(full, ioreg_num(&text, "DesignCapacity")?)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let read = |p: std::path::PathBuf| std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok();
+        std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("BAT")).find_map(|e| {
+            let b = e.path();
+            let (full, design) = match read(b.join("energy_full")) {
+                Some(f) => (f, read(b.join("energy_full_design"))?),
+                None => (read(b.join("charge_full"))?, read(b.join("charge_full_design"))?),
+            };
+            health_pct(full, design)
+        })
+    }
+    #[cfg(windows)]
+    {
+        let script = "$f=(Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1).FullChargedCapacity; $d=(Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1).DesignedCapacity; \"$f $d\"";
+        let out = run("powershell", &["-NoProfile", "-NonInteractive", "-Command", script]);
+        let mut n = out.split_whitespace().filter_map(|w| w.parse::<u64>().ok());
+        health_pct(n.next()?, n.next()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    None
+}
+
+#[allow(dead_code)]
+fn health_pct(full: u64, design: u64) -> Option<u64> {
+    // A reading far over 100% is a wrong design value, not a battery better than new.
+    (design > 0).then(|| full * 100 / design).filter(|&p| p > 0 && p <= 120).map(|p| p.min(100))
+}
+
+/// `"Key" = 123` from `ioreg` output.
+#[allow(dead_code)]
+fn ioreg_num(text: &str, key: &str) -> Option<u64> {
+    let pat = format!("\"{key}\" = ");
+    let rest = &text[text.find(&pat)? + pat.len()..];
+    rest.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// A disk's own health verdict (S.M.A.R.T. or the OS's equivalent).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiskHealth {
+    pub name: String,
+    pub ok: bool,
+    /// What the system said, e.g. "Verified", "Healthy", "Failing".
+    pub status: String,
+}
+
+/// Health of the internal disks that report one. Disks without a verdict (most USB drives) are left out.
+pub fn disk_health() -> Vec<DiskHealth> {
+    #[cfg(target_os = "macos")]
+    {
+        let disks: Vec<String> = run("diskutil", &["list", "physical"]).lines().filter_map(|l| l.split_whitespace().next()).filter(|w| w.starts_with("/dev/disk")).map(String::from).collect();
+        disks.iter().filter_map(|d| parse_diskutil(&run("diskutil", &["info", d]))).collect()
+    }
+    #[cfg(windows)]
+    {
+        parse_physical_disks(&run("powershell", &["-NoProfile", "-NonInteractive", "-Command", "Get-PhysicalDisk | Select-Object FriendlyName,HealthStatus | ConvertTo-Json -Compress"]))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // udisks reads S.M.A.R.T. as a service, so no root is needed (smartctl would).
+        let mut drives: Vec<String> = Vec::new();
+        for e in std::fs::read_dir("/sys/block").into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.starts_with("sd") || name.starts_with("nvme") {
+                let info = run("udisksctl", &["info", "-b", &format!("/dev/{name}")]);
+                if let Some(drive) = info.lines().find_map(|l| l.trim().strip_prefix("Drive:")).map(|d| d.trim().trim_matches('\'').rsplit('/').next().unwrap_or("").to_string())
+                    && !drive.is_empty() && !drives.contains(&drive)
+                {
+                    drives.push(drive);
+                }
+            }
+        }
+        drives.iter().filter_map(|d| parse_udisks(&run("udisksctl", &["info", "-d", d]))).collect()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    Vec::new()
+}
+
+#[allow(dead_code)]
+fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.trim().strip_prefix(key)).map(str::trim)
+}
+
+#[allow(dead_code)]
+fn parse_diskutil(text: &str) -> Option<DiskHealth> {
+    let status = field(text, "SMART Status:")?;
+    if status.contains("Not Supported") {
+        return None;
+    }
+    let name = field(text, "Device / Media Name:").unwrap_or("Disk").to_string();
+    Some(DiskHealth { name, ok: status == "Verified", status: status.to_string() })
+}
+
+#[allow(dead_code)]
+fn parse_physical_disks(text: &str) -> Vec<DiskHealth> {
+    let v: Value = serde_json::from_str(text).unwrap_or_default();
+    let list = match v {
+        Value::Array(a) => a,
+        one @ Value::Object(_) => vec![one],
+        _ => Vec::new(),
+    };
+    list.iter()
+        .filter_map(|d| {
+            // Windows PowerShell 5 gives the enum as a number: 0 Healthy, 1 Warning, 2 Unhealthy, 5 Unknown.
+            let status = match &d["HealthStatus"] {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => ["Healthy", "Warning", "Unhealthy", "", "", "Unknown"].get(n.as_u64()? as usize)?.to_string(),
+                _ => return None,
+            };
+            (status != "Unknown" && !status.is_empty()).then(|| DiskHealth { name: s(&d["FriendlyName"]).to_string(), ok: status == "Healthy", status })
+        })
+        .collect()
+}
+
+#[allow(dead_code)]
+fn parse_udisks(text: &str) -> Option<DiskHealth> {
+    let name = field(text, "Model:").filter(|m| !m.is_empty()).unwrap_or("Disk").to_string();
+    if let Some(failing) = field(text, "SmartFailing:") {
+        let ok = failing == "false";
+        return Some(DiskHealth { name, ok, status: if ok { "OK".into() } else { "Failing".into() } });
+    }
+    // NVMe: a list of critical warnings, empty when healthy.
+    let warnings = field(text, "SmartCriticalWarning:")?;
+    let ok = warnings.is_empty() || warnings == "[]";
+    Some(DiskHealth { name, ok, status: if ok { "OK".into() } else { warnings.to_string() } })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_battery_and_disk_health() {
+        use super::*;
+        let io = "    \"DesignCapacity\" = 5103\n    \"AppleRawMaxCapacity\" = 4500\n    \"MaxCapacity\" = 100\n";
+        assert_eq!(health_pct(ioreg_num(io, "AppleRawMaxCapacity").unwrap(), ioreg_num(io, "DesignCapacity").unwrap()), Some(88));
+        assert_eq!(health_pct(10, 0), None);
+        assert_eq!(health_pct(300, 100), None, "a wrong design value");
+        let du = "   Device / Media Name:      APPLE SSD AP0512Z\n   SMART Status:              Verified\n";
+        assert_eq!(parse_diskutil(du), Some(DiskHealth { name: "APPLE SSD AP0512Z".into(), ok: true, status: "Verified".into() }));
+        assert_eq!(parse_diskutil("   SMART Status:   Not Supported\n"), None);
+        let win = r#"[{"FriendlyName":"Samsung SSD","HealthStatus":"Healthy"},{"FriendlyName":"Old HDD","HealthStatus":1}]"#;
+        let w = parse_physical_disks(win);
+        assert_eq!((w[0].ok, w[1].ok, w[1].status.as_str()), (true, false, "Warning"));
+        assert_eq!(parse_udisks("    Model:   WDC WD10\n    SmartFailing:   true\n").map(|d| d.ok), Some(false));
+        assert_eq!(parse_udisks("    Model:   Samsung 980\n    SmartCriticalWarning:   []\n").map(|d| d.ok), Some(true));
+        assert_eq!(parse_udisks("    Model:   USB\n"), None);
+    }
+
     use super::*;
 
     #[cfg(target_os = "linux")]

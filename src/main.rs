@@ -1,5 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")] // no console window on Windows
 
+use deskmonk::{activity, care, startup};
 use deskmonk::applock;
 use deskmonk::focus;
 use deskmonk::i18n::{self, Lang, t};
@@ -504,6 +505,11 @@ fn icon(cat: Category) -> &'static str {
         Category::Installer => "💿",
         Category::OldDownload => "⬇",
         Category::Large => "📦",
+        Category::Similar => "🖼",
+        Category::Dev => "🛠",
+        Category::Screenshot => "📸",
+        Category::Backup => "📱",
+        Category::Empty => "📁",
     }
 }
 
@@ -534,6 +540,31 @@ fn description(cat: Category) -> &'static str {
               "Files of 500 MB or more. Check whether you really need them.",
               "Archivos de 500 MB o más. Compruebe si realmente los necesita.")
         }
+        Category::Similar => {
+            t("Birbirine benzeyen fotoğraflar (seri çekimler, düzenlenmiş ya da küçültülmüş kopyalar). Her grubun en büyüğü korunur; hangilerinin gideceğini siz seçin.",
+              "Photos that look alike (burst shots, edited or resized copies). The biggest of each group is kept; you pick which others go.",
+              "Fotos que se parecen (ráfagas, copias editadas o reducidas). Se conserva la más grande de cada grupo; usted elige cuáles se van.")
+        }
+        Category::Dev => {
+            t("Geliştirici önbellekleri (Xcode, Gradle, Maven, Cargo, NuGet, Go) ve 90 günden uzun süredir dokunulmamış projelerin node_modules ve target klasörleri. Gerektiğinde yeniden oluşturulur.",
+              "Developer caches (Xcode, Gradle, Maven, Cargo, NuGet, Go) and the node_modules and target folders of projects untouched for over 90 days. They are rebuilt when needed.",
+              "Cachés de desarrollo (Xcode, Gradle, Maven, Cargo, NuGet, Go) y las carpetas node_modules y target de proyectos sin tocar desde hace más de 90 días. Se regeneran cuando hace falta.")
+        }
+        Category::Screenshot => {
+            t("Masaüstü ve kullanıcı klasörlerindeki 30 günden eski ekran görüntüleri.",
+              "Screenshots older than 30 days on the Desktop and in your folders.",
+              "Capturas de pantalla de más de 30 días en el Escritorio y sus carpetas.")
+        }
+        Category::Backup => {
+            t("Finder veya iTunes ile alınmış iPhone ve iPad yedekleri. Telefonunuz iCloud'a yedekleniyorsa eskilerine gerek olmayabilir.",
+              "iPhone and iPad backups made with Finder or iTunes. If your phone backs up to iCloud, old ones may not be needed.",
+              "Copias de iPhone y iPad hechas con Finder o iTunes. Si su teléfono se copia en iCloud, puede que no necesite las antiguas.")
+        }
+        Category::Empty => {
+            t("Kullanıcı klasörlerindeki boş klasörler ve artık var olmayan bir şeyi gösteren kısayollar. Yer kazandırmaz, düzen kazandırır.",
+              "Empty folders and shortcuts to things that no longer exist, in your folders. They free no space, only clutter.",
+              "Carpetas vacías y accesos directos a cosas que ya no existen, en sus carpetas. No liberan espacio, solo desorden.")
+        }
     }
 }
 
@@ -546,6 +577,8 @@ enum Page {
     Lock,
     Uninstall,
     Vault,
+    Startup,
+    Activity,
     License,
 }
 
@@ -587,7 +620,25 @@ struct App {
     /// When the hardware view was opened, for its typing animation.
     hw_since: f64,
     hardware: Option<Vec<Component>>,
-    hw_rx: Option<Receiver<Vec<Component>>>,
+    hw_rx: Option<Receiver<(Vec<Component>, Vec<hardware::DiskHealth>)>>,
+    /// Disk health and battery health per day, read with the hardware; a failing disk is announced once per run.
+    disks: Vec<hardware::DiskHealth>,
+    battery: Vec<(String, u64)>,
+    disk_warned: bool,
+    /// Background care settings and records (care.rs), and the weekly cleaning running now (its bytes freed).
+    care: care::Care,
+    weekly_job: Option<Receiver<u64>>,
+    /// When the disk was last checked for the disk-full warning, and when the eye-rest clock started.
+    disk_checked: Option<Instant>,
+    eye_since: Instant,
+    focus_stats: care::FocusStats,
+    /// Startup items, read when the page opens, and the last error switching one.
+    startup: Option<Vec<startup::Item>>,
+    startup_error: String,
+    /// What runs now, refreshed every few seconds while its page is open, and the sampling running.
+    activity: Option<Vec<activity::Usage>>,
+    activity_rx: Option<Receiver<Vec<activity::Usage>>>,
+    activity_at: Option<Instant>,
     hw_sent: bool,
     /// Folder tree of `map_root`, and the child indexes of the folder being looked at.
     map: Option<Node>,
@@ -688,6 +739,19 @@ impl Default for App {
             hw_since: 0.0,
             hardware: None,
             hw_rx: None,
+            disks: Vec::new(),
+            battery: care::battery_history(),
+            disk_warned: false,
+            care: care::Care::load(),
+            weekly_job: None,
+            disk_checked: None,
+            eye_since: Instant::now(),
+            focus_stats: care::focus_stats(),
+            startup: None,
+            startup_error: String::new(),
+            activity: None,
+            activity_rx: None,
+            activity_at: None,
             hw_sent: false,
             map: None,
             map_root: PathBuf::new(),
@@ -773,7 +837,11 @@ impl App {
     fn detect_hardware(&mut self, ctx: egui::Context) {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(hardware::detect());
+            let parts = hardware::detect();
+            if let Some(health) = hardware::battery_health() {
+                care::record_battery(health);
+            }
+            let _ = tx.send((parts, hardware::disk_health()));
             ctx.request_repaint();
         });
         self.hw_rx = Some(rx);
@@ -819,11 +887,13 @@ impl App {
         let ok = self.deleting.take().unwrap().total - failed;
         self.telemetry.clean_done("gui", ok, done.freed);
         self.plan.record_clean(done.freed);
+        self.care.add_freed(done.freed);
         let cleaned = tf!(
-            "✔ {ok} öğe temizlendi, {} yer açıldı",
-            "✔ {ok} items cleaned, {} freed",
-            "✔ {ok} elementos limpiados, {} liberados",
-            human_size(done.freed)
+            "✔ {ok} öğe temizlendi, {} yer açıldı · toplamda {}",
+            "✔ {ok} items cleaned, {} freed · {} in total",
+            "✔ {ok} elementos limpiados, {} liberados · {} en total",
+            human_size(done.freed),
+            human_size(self.care.freed_total)
         );
         self.status = match &done.first_error {
             // The failure comes first: the footer cuts off a long line.
@@ -922,9 +992,36 @@ impl App {
         if nav_item(ui, self.page == Page::Vault, "🔑", t("Kasa", "Vault", "Caja fuerte"), 0, &sub).clicked() {
             self.page = Page::Vault;
         }
+        // Not in the sandbox: it may not change other apps' launch settings.
+        if !APPSTORE {
+            let sub = match &self.startup {
+                Some(items) => tf!("{} açık", "{} on", "{} activos", items.iter().filter(|i| i.enabled).count()),
+                None => t("Girişte başlayanlar", "What starts at login", "Lo que arranca al iniciar").to_string(),
+            };
+            if nav_item(ui, self.page == Page::Startup, "🚀", t("Açılış öğeleri", "Startup items", "Elementos de inicio"), 0, &sub).clicked() {
+                self.page = Page::Startup;
+                self.startup = Some(startup::list());
+                self.startup_error.clear();
+            }
+        }
+        let sub = t("Bilgisayarı ne yavaşlatıyor", "What slows the computer", "Qué ralentiza el equipo");
+        if nav_item(ui, self.page == Page::Activity, "📈", t("Etkinlik", "Activity", "Actividad"), 0, sub).clicked() {
+            self.page = Page::Activity;
+        }
+        // Settings at the bottom when there is room, otherwise right below the last item (never on top of it).
+        let rows = 2.0 + telemetry::URL.is_some() as u8 as f32;
+        ui.add_space((height - ui.min_rect().height() - 14.0 - 24.0 * rows).max(12.0));
+        let small = |s: &str| RichText::new(s).small().color(muted);
+        if ui.checkbox(&mut self.care.weekly_clean, small(t("Önbellekleri ve çöpü her hafta boşalt", "Empty caches and the Trash weekly", "Vaciar cachés y papelera cada semana"))).changed() {
+            self.care.save();
+        }
+        if ui.checkbox(&mut self.care.low_disk_alert, small(t("Disk dolmak üzereyken uyar", "Warn me when the disk is almost full", "Avisar si el disco está casi lleno"))).changed() {
+            self.care.save();
+        }
+        if telemetry::URL.is_none() {
+            ui.add_space(14.0);
+        }
         if telemetry::URL.is_some() {
-            // At the bottom when there is room, otherwise right below the last item (never on top of it).
-            ui.add_space((height - ui.min_rect().height() - 34.0).max(12.0));
             let mut on = self.telemetry.consent == Some(true);
             if ui
                 .checkbox(
@@ -1066,6 +1163,10 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(t("Diskinizde yer açın", "Free up space on your disk", "Libere espacio en su disco")).size(22.0).strong());
                 ui.label(RichText::new(t("Bir klasör seçip Tara'ya basın. Silmeden önce ne kadar yer kazanacağınızı göreceksiniz.", "Pick a folder and press Scan. You will see how much space you gain before anything is deleted.", "Elija una carpeta y pulse Analizar. Verá cuánto espacio gana antes de borrar nada.")).color(muted));
+                if self.care.freed_total > 0 {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(tf!("deskMonk bu bilgisayarda şimdiye kadar {} yer açtı.", "deskMonk has freed {} on this computer so far.", "deskMonk ha liberado {} en este equipo hasta ahora.", human_size(self.care.freed_total))).color(ACCENT));
+                }
             });
             return;
         }
@@ -1221,6 +1322,17 @@ impl App {
                         lines.push(vec![(format!("{:12} └─ {}", "", c.detail), TERM_DIM)]);
                     }
                 }
+            }
+        }
+        if self.hardware.is_some() {
+            for d in &self.disks {
+                let (tag, color) = if d.ok { ("[ OK ] ", TERM) } else { ("[FAIL] ", Color32::from_rgb(255, 80, 80)) };
+                lines.push(vec![(format!("{:<12} ", t("DİSK SAĞLIĞI", "DISK HEALTH", "SALUD DISCO")), TERM_DIM), (tag.into(), color), (format!("{} · {}", d.name, d.status), TERM)]);
+            }
+            if let (Some((first_day, first)), Some((_, last))) = (self.battery.first(), self.battery.last()) {
+                let label = (format!("{:<12} ", t("PİL GEÇMİŞİ", "BATTERY LOG", "HIST. BATERÍA")), TERM_DIM);
+                lines.push(vec![label, (format!("{}  {first}% → {last}%", sparkline(&self.battery.iter().map(|b| b.1).collect::<Vec<_>>())), TERM)]);
+                lines.push(vec![(tf!("{:12} └─ {} tarihinden beri, her gün kaydedilir", "{:12} └─ since {}, recorded daily", "{:12} └─ desde {}, se registra a diario", "", first_day), TERM_DIM)]);
             }
         }
         let speed_label = format!("{:<12} ", t("DİSK HIZI", "DISK SPEED", "VELOCIDAD"));
@@ -1423,6 +1535,8 @@ impl App {
         match event {
             Some(focus::Event::FocusDone) => {
                 self.telemetry.used("gui", "focus", "");
+                care::record_focus(self.monk.focus.as_secs() / 60);
+                self.focus_stats = care::focus_stats();
                 notify(
                     t("Odak tamamlandı 🧘", "Focus done 🧘", "Enfoque terminado 🧘"),
                     t("Mola zamanı. Biraz dinlen.", "Time for a break. Rest a little.", "Hora del descanso. Descanse un poco."),
@@ -1441,6 +1555,148 @@ impl App {
             // Smooth animation on the page; elsewhere just keep the clock (and the sidebar) ticking.
             ctx.request_repaint_after(if self.page == Page::Monk { Duration::from_millis(16) } else { Duration::from_secs(1) });
         }
+    }
+
+    /// Eye-rest reminders, the disk-full warning and the weekly cleaning. Called from `logic`, so it runs while the
+    /// window is hidden too.
+    fn care_tick(&mut self, ctx: &egui::Context) {
+        ctx.request_repaint_after(Duration::from_secs(30));
+        if let Some(freed) = self.weekly_job.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.weekly_job = None;
+            self.plan.record_clean(freed);
+            self.care.add_freed(freed);
+            if freed > 0 {
+                notify(
+                    t("deskMonk temizlik yaptı 🧹", "deskMonk tidied up 🧹", "deskMonk ha limpiado 🧹"),
+                    &tf!("Haftalık temizlik: önbellekler ve çöp kutusu, {} yer açıldı.", "Weekly cleaning: caches and the Trash, {} freed.", "Limpieza semanal: cachés y papelera, {} liberados.", human_size(freed)),
+                );
+            }
+        }
+        let now = Instant::now();
+        // shortcut: counts time the app runs, not time at the keyboard; read the OS idle time if users find it naggy.
+        if self.care.eye_rest && self.monk.phase != focus::Phase::Break && now.duration_since(self.eye_since) >= Duration::from_secs(care::EYE_REST_EVERY) {
+            self.eye_since = now;
+            notify(
+                t("Gözlerini dinlendir 👀", "Rest your eyes 👀", "Descanse la vista 👀"),
+                t("20 saniye boyunca 6 metre uzaktaki bir şeye bak.", "Look at something 20 feet (6 m) away for 20 seconds.", "Mire algo a 6 metros durante 20 segundos."),
+            );
+        }
+        if self.disk_checked.is_some_and(|c| now.duration_since(c) < Duration::from_secs(600)) {
+            return;
+        }
+        self.disk_checked = Some(now);
+        let secs = plan::now();
+        if let Some((total, free)) = dirs::home_dir().and_then(|h| deskmonk::disk_space(&h))
+            && self.care.low_disk_due(free, total, secs)
+        {
+            self.care.last_low_alert = secs;
+            self.care.save();
+            notify(
+                t("Disk dolmak üzere", "Your disk is almost full", "Su disco está casi lleno"),
+                &tf!("Yalnızca {} boş. deskMonk'u açıp Tara'ya basın.", "Only {} free. Open deskMonk and press Scan.", "Solo quedan {} libres. Abra deskMonk y pulse Analizar.", human_size(free)),
+            );
+        }
+        if self.care.weekly_due(secs) && self.weekly_job.is_none() && self.deleting.is_none() && self.scanning.is_none() {
+            self.care.last_weekly = secs;
+            self.care.save();
+            let (tx, rx) = channel();
+            let (limit, ctx) = (self.plan.clean_left(), ctx.clone());
+            std::thread::spawn(move || {
+                let _ = tx.send(deskmonk::clean_caches(limit));
+                ctx.request_repaint();
+            });
+            self.weekly_job = Some(rx);
+        }
+    }
+
+    /// Programs that start at login, each with an on/off switch.
+    fn startup_view(&mut self, ui: &mut Ui) {
+        let (_, _, _, muted) = palette(ui.visuals().dark_mode);
+        ui.label(RichText::new(t("🚀  Açılış öğeleri", "🚀  Startup items", "🚀  Elementos de inicio")).size(20.0).strong());
+        ui.label(RichText::new(t(
+            "Oturum açınca kendiliğinden başlayan programlar. Kapattığınız bir program bir sonraki girişte başlamaz.",
+            "Programs that start by themselves when you log in. One you switch off won't start at the next login.",
+            "Programas que se inician solos al entrar en la sesión. El que desactive no se iniciará la próxima vez.",
+        )).color(muted));
+        #[cfg(target_os = "macos")]
+        if ui.link(t("Sistem Ayarları'nda Giriş Öğelerini aç", "Open Login Items in System Settings", "Abrir Ítems de inicio en Ajustes del Sistema")).clicked() {
+            open_url("x-apple.systempreferences:com.apple.LoginItems-Settings.extension");
+        }
+        ui.add_space(12.0);
+        if !self.startup_error.is_empty() {
+            ui.label(RichText::new(&self.startup_error).color(DANGER));
+        }
+        let mut items = self.startup.take().unwrap_or_else(startup::list);
+        if items.is_empty() {
+            empty_state(ui, |ui| {
+                ui.label(RichText::new("✔").size(44.0).color(Color32::from_rgb(52, 199, 89)));
+                ui.label(RichText::new(t("Açılışta başlayan bir program bulunamadı", "No programs start at login", "Ningún programa se inicia al entrar")).size(17.0).strong());
+            });
+        }
+        let mut toggle = None;
+        if !items.is_empty() {
+            card(ui, |ui| {
+                for (i, item) in items.iter().enumerate() {
+                    let resp = app_row(ui, None, &item.name, &item.command, Some(item.enabled));
+                    if !item.can_change {
+                        resp.on_hover_text(t("Tüm kullanıcılar için; değiştirmek yönetici izni ister.", "For all users; changing it needs an administrator.", "Para todos los usuarios; cambiarlo requiere un administrador."));
+                    } else if resp.clicked() {
+                        toggle = Some(i);
+                    }
+                }
+            });
+        }
+        if let Some(i) = toggle {
+            let on = !items[i].enabled;
+            match startup::set(&items[i], on) {
+                Ok(()) => {
+                    items[i].enabled = on;
+                    self.startup_error.clear();
+                    self.telemetry.used("gui", "startup", "");
+                }
+                Err(e) => self.startup_error = format!("{FAILED} {}: {e}", items[i].name),
+            }
+        }
+        self.startup = Some(items);
+    }
+
+    /// The busiest programs by processor and by memory, refreshed every few seconds while open.
+    fn activity_view(&mut self, ui: &mut Ui) {
+        let (_, _, _, muted) = palette(ui.visuals().dark_mode);
+        if let Some(list) = self.activity_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.activity = Some(list);
+            self.activity_rx = None;
+        }
+        if self.activity_rx.is_none() && self.activity_at.is_none_or(|a| a.elapsed() >= Duration::from_secs(3)) {
+            self.activity_at = Some(Instant::now());
+            let (tx, rx) = channel();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(activity::sample());
+                ctx.request_repaint();
+            });
+            self.activity_rx = Some(rx);
+        }
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        ui.label(RichText::new(t("📈  Bilgisayarı ne yavaşlatıyor?", "📈  What is slowing the computer?", "📈  ¿Qué ralentiza el equipo?")).size(20.0).strong());
+        ui.label(RichText::new(t(
+            "Şu an en çok işlemci ve bellek kullanan programlar, birkaç saniyede bir yenilenir. İhtiyacınız olmayanları kapatın.",
+            "The programs using the most processor and memory right now, refreshed every few seconds. Quit the ones you don't need.",
+            "Los programas que más procesador y memoria usan ahora, actualizados cada pocos segundos. Cierre los que no necesite.",
+        )).color(muted));
+        ui.add_space(12.0);
+        let Some(list) = &self.activity else {
+            empty_state(ui, |ui| {
+                ui.add(egui::Spinner::new().size(36.0).color(ACCENT));
+            });
+            return;
+        };
+        let mut by_mem = list.clone();
+        by_mem.sort_by_key(|u| std::cmp::Reverse(u.mem));
+        ui.columns(2, |cols| {
+            usage_list(&mut cols[0], t("İşlemci", "Processor", "Procesador"), &list[..list.len().min(10)], |u| u.cpu as f64, |u| format!("{:.0}%", u.cpu));
+            usage_list(&mut cols[1], t("Bellek", "Memory", "Memoria"), &by_mem[..by_mem.len().min(10)], |u| u.mem as f64, |u| human_size(u.mem));
+        });
     }
 
     /// The sandboxed build may read a folder only after the user picked it, so the first scan of a folder opens
@@ -2413,6 +2669,18 @@ impl App {
                     let n = self.monk.sessions;
                     let done = tf!("Tamamlanan odak oturumu: {n}", "Focus sessions done: {n}", "Sesiones de enfoque completadas: {n}");
                     ui.label(RichText::new(format!("{done}  {}", "🍅".repeat(n.min(12) as usize))).color(muted));
+                    let s = &self.focus_stats;
+                    ui.label(RichText::new(tf!(
+                        "Bugün {} dk · 🔥 {} gün üst üste · toplam {} sa",
+                        "Today {} min · 🔥 {}-day streak · {} h in total",
+                        "Hoy {} min · 🔥 racha de {} días · {} h en total",
+                        s.today, s.streak, s.total / 60
+                    )).color(muted));
+                    ui.add_space(8.0);
+                    if ui.checkbox(&mut self.care.eye_rest, t("Her 20 dakikada göz molası hatırlat (20-20-20)", "Remind me to rest my eyes every 20 minutes (20-20-20)", "Recordarme descansar la vista cada 20 minutos (20-20-20)")).changed() {
+                        self.eye_since = Instant::now();
+                        self.care.save();
+                    }
                 });
             });
         });
@@ -3029,6 +3297,7 @@ impl eframe::App for App {
     // Elsewhere closing quits, or with a tray icon closes only the window (see `main`); the lock prompt un-minimizes.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.monk_tick(ctx);
+        self.care_tick(ctx);
         // Runs while the window is hidden too, so a locked app's password prompt can bring deskMonk back.
         while let Some(app) = self.blocked.as_ref().and_then(|rx| rx.try_recv().ok()) {
             if self.lock_prompt.is_some() {
@@ -3100,10 +3369,20 @@ impl eframe::App for App {
         self.poll_deletion();
         self.poll_license(&ctx);
         if let Some(rx) = &self.hw_rx
-            && let Ok(parts) = rx.try_recv()
+            && let Ok((parts, disks)) = rx.try_recv()
         {
             self.hardware = Some(parts);
             self.hw_rx = None;
+            self.battery = care::battery_history();
+            if let Some(bad) = disks.iter().find(|d| !d.ok)
+                && !std::mem::replace(&mut self.disk_warned, true)
+            {
+                notify(
+                    t("Disk sorun bildiriyor ⚠", "A disk reports a problem ⚠", "Un disco informa de un problema ⚠"),
+                    &tf!("{} · {}. Önemli dosyalarınızı hemen yedekleyin.", "{} · {}. Back up your important files now.", "{} · {}. Haga una copia de sus archivos importantes ya.", bad.name, bad.status),
+                );
+            }
+            self.disks = disks;
         }
         // Waits for consent: the user may say yes only after the hardware is read.
         if !self.hw_sent
@@ -3344,6 +3623,12 @@ impl eframe::App for App {
                     }
                     Page::License => {
                         egui::ScrollArea::vertical().id_salt("license_page").auto_shrink(false).show(ui, |ui| self.license_view(ui));
+                    }
+                    Page::Startup => {
+                        egui::ScrollArea::vertical().id_salt("startup_page").auto_shrink(false).show(ui, |ui| self.startup_view(ui));
+                    }
+                    Page::Activity => {
+                        egui::ScrollArea::vertical().id_salt("activity_page").auto_shrink(false).show(ui, |ui| self.activity_view(ui));
                     }
                     Page::Clean => {
                         self.header(ui, &ctx);
@@ -3905,6 +4190,36 @@ fn app_row(ui: &mut Ui, icon: Option<egui::TextureId>, name: &str, folder: &str,
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Block characters rising with the values, for a trend in the terminal views.
+fn sparkline(values: &[u64]) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let values = &values[values.len().saturating_sub(40)..];
+    let (lo, hi) = (values.iter().min().copied().unwrap_or(0), values.iter().max().copied().unwrap_or(0));
+    values.iter().map(|&v| if hi == lo { BARS[4] } else { BARS[((v - lo) * 7 / (hi - lo)) as usize] }).collect()
+}
+
+/// A card of programs with a bar each, longest first, for the activity page.
+fn usage_list(ui: &mut Ui, title: &str, list: &[activity::Usage], amount: impl Fn(&activity::Usage) -> f64, label: impl Fn(&activity::Usage) -> String) {
+    let (_, _, _, muted) = palette(ui.visuals().dark_mode);
+    let max = list.iter().map(&amount).fold(0.0, f64::max).max(f64::MIN_POSITIVE);
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).strong());
+        ui.add_space(6.0);
+        for u in list {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let bar = Rect::from_min_size(rect.left_bottom() - vec2(0.0, 5.0), vec2(rect.width() * (amount(u) / max) as f32, 3.0));
+            ui.painter().rect_filled(bar, 1.5, ACCENT.gamma_multiply(0.7));
+            let name = if u.count > 1 { format!("{}  ×{}", u.name, u.count) } else { u.name.clone() };
+            let value = label(u);
+            let value_g = ui.painter().layout_no_wrap(value, FontId::proportional(13.0), ui.visuals().strong_text_color());
+            let name_g = single_line(ui, name, FontId::proportional(13.0), ui.visuals().text_color(), rect.width() - value_g.size().x - 12.0);
+            ui.painter().galley(rect.left_top() + vec2(0.0, 4.0), name_g, muted);
+            ui.painter().galley(Pos2::new(rect.right() - value_g.size().x, rect.top() + 4.0), value_g, muted);
+        }
+    });
+}
+
 fn empty_state(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     ui.add_space((ui.available_height() * 0.25).max(20.0));
     ui.vertical_centered(add);
@@ -4037,14 +4352,22 @@ fn group_row(ui: &mut Ui, group: usize, items: &[Item]) {
     let members: Vec<&Item> = items.iter().filter(|i| i.group == group).collect();
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     let each = members[0].size;
-    let text = tf!(
+    let text = if members[0].category == Category::Similar {
+        tf!(
+            "GRUP {group}  ·  {} benzer fotoğraf  ·  en büyüğü korunur  ·  {} kazanılabilir",
+            "GROUP {group}  ·  {} similar photos  ·  the biggest is kept  ·  {} to gain",
+            "GRUPO {group}  ·  {} fotos similares  ·  se conserva la más grande  ·  {} a ganar",
+            members.len(),
+            human_size(members[1..].iter().map(|m| m.size).sum())
+        )
+    } else { tf!(
         "GRUP {group}  ·  {} kopya  ·  her biri {}  ·  {} kazanılabilir",
         "GROUP {group}  ·  {} copies  ·  {} each  ·  {} to gain",
         "GRUPO {group}  ·  {} copias  ·  {} cada una  ·  {} a ganar",
         members.len(),
         human_size(each),
         human_size(each * (members.len() as u64 - 1))
-    );
+    ) };
     ui.painter().text(
         rect.left_bottom() + vec2(4.0, -10.0),
         Align2::LEFT_BOTTOM,
