@@ -29,7 +29,7 @@ name() { local base ext; base=$(basename "$1"); ext=${base##*.}; [ "$base" = "${
   echo "deskMonk-$VERSION-$PLATFORM.$ext"; }
 JSON=docs/update/$PLATFORM.json
 mkdir -p docs/downloads/update docs/update
-OLD=$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))[sys.argv[2]]; print(e.get("download","")); print(e.get("url",""))' "$JSON" "$PLATFORM" 2>/dev/null || true)
+OLD=$(python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))[sys.argv[2]]; print(e.get("download","")); print(e.get("url",""))' "$JSON" "$PLATFORM" 2>/dev/null | tr -d '\r' || true)
 DL=docs/downloads/$(name "$DOWNLOAD")
 cp "$DOWNLOAD" "$DL"
 UP=""
@@ -37,13 +37,14 @@ if [ -n "$UPDATE" ]; then
   if [ "$UPDATE" = "$DOWNLOAD" ]; then UP=$DL; else UP=docs/downloads/update/$(name "$UPDATE"); cp "$UPDATE" "$UP"; fi
 fi
 python3 - "$PLATFORM" "$VERSION" "$DL" "$UP" "$JSON" <<'PY'
+# The same output from Windows Python: URLs with "/" (not os.sep), files with "\n" line ends (not "\r\n").
 import hashlib, json, os, sys
 platform, version, dl, up, path = sys.argv[1:]
-e = {"version": version, "download": "/" + os.path.relpath(dl, "docs"), "size": os.path.getsize(dl)}
+e = {"version": version, "download": "/" + os.path.relpath(dl, "docs").replace(os.sep, "/"), "size": os.path.getsize(dl)}
 if up:
-    e["url"] = "/" + os.path.relpath(up, "docs")
+    e["url"] = "/" + os.path.relpath(up, "docs").replace(os.sep, "/")
     e["sha256"] = hashlib.sha256(open(up, "rb").read()).hexdigest()
-open(path, "w").write(json.dumps({platform: e}, indent=2, sort_keys=True) + "\n")
+open(path, "w", newline="\n").write(json.dumps({platform: e}, indent=2, sort_keys=True) + "\n")
 PY
 # This platform's previous files, when the new ones have other names.
 for f in $OLD; do [ -n "$f" ] && [ "docs$f" != "$DL" ] && [ "docs$f" != "$UP" ] && rm -f "docs$f"; done
@@ -51,7 +52,7 @@ sign() { PATH=$HOME/.cargo/bin:$PATH cargo run -q --example sign_update -- sign 
 sign "$JSON"
 if [ -n "$UP" ]; then
   # Apps before 0.5.8 (every platform) only read docs/update.json: this platform's entry goes there too, the others' stay.
-  python3 -c 'import json,sys; p=sys.argv[2]; e=json.load(open(sys.argv[1]))[p]; m=json.load(open("docs/update.json")); m[p]={k: e[k] for k in ("sha256","url","version")}; open("docs/update.json","w").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$JSON" "$PLATFORM"
+  python3 -c 'import json,sys; p=sys.argv[2]; e=json.load(open(sys.argv[1]))[p]; m=json.load(open("docs/update.json")); m[p]={k: e[k] for k in ("sha256","url","version")}; open("docs/update.json","w",newline="\n").write(json.dumps(m, indent=2, sort_keys=True)+"\n")' "$JSON" "$PLATFORM"
   sign docs/update.json
 fi
 node worker/predeploy.mjs --check-only
