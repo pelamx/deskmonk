@@ -1,9 +1,9 @@
 {
   "windows-x86_64": {
-    "download": "/downloads/deskMonk-0.5.23-windows-x86_64.zip",
-    "sha256": "08616d87c15ded00aa3cb4a7b1a80c4ca946c64918878343ca416db433d32550",
-    "size": 10048802,
-    "url": "/downloads/update/deskMonk-0.5.23-windows-x86_64.tar.gz",
-    "version": "0.5.23"
+    "download": "/downloads/deskMonk-0.5.24-windows-x86_64.zip",
+    "sha256": "a79ded64da659ec6346fb91a301f2b60c81e83e0cc902eed29fb27b9f309a996",
+    "size": 10251782,
+    "url": "/downloads/update/deskMonk-0.5.24-windows-x86_64.tar.gz",
+    "version": "0.5.24"
   }
 }
